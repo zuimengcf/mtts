@@ -66,14 +66,35 @@ class OfflineMicrosoftEngine : TtsEngine {
      * 语音包结构（多引擎各持一份 config）：
      *   voice/microsoft/config.yaml   ← 本引擎 config（导入时归位）
      *   兼容回退：voice/config.yaml 中 microsoft 段（旧单引擎布局）
+     *
+     * 语音列表缓存：★ 性能修复
+     * 原实现每次 synthesize 都解析 config.yaml（日志里每段打印一次
+     * "parseSpeakers engine=microsoft count=2"），而 synthesize 内部
+     * resolveVoiceParam() 还会再调一次 voices() —— 每段至少两次磁盘解析，
+     * 段多时累积成可感知的停顿。这里按「配置文件路径 + mtime + 大小」做缓存，
+     * 配置一旦变化（用户重新导入语音包 / 编辑 config.yaml）自动失效。
      */
+    private data class VoiceCacheKey(val path: String, val mtime: Long, val size: Long)
+    private var voiceCacheKey: VoiceCacheKey? = null
+    private var voiceCacheValue: List<Voice> = emptyList()
+
     private fun voices(): List<Voice> {
         val root = VoicePackageManager.root ?: return emptyList()
         val ownCfg = File(root, "microsoft/config.yaml")
         val cfg = if (ownCfg.isFile) ownCfg else File(root, "config.yaml")
-        return VoicePackageConfig.parseSpeakers(cfg, "microsoft")
+        val dir = modelDir
+        val key = VoiceCacheKey(
+            path = cfg.absolutePath,
+            mtime = cfg.lastModified(),
+            size = cfg.length()
+        )
+        if (key == voiceCacheKey) return voiceCacheValue
+        val parsed = VoicePackageConfig.parseSpeakers(cfg, "microsoft")
             // 只保留实际有模型目录的音色（导入的模型中存在的子目录）
-            .filter { modelDir?.let { d -> File(d, it.shortName).isDirectory } ?: false }
+            .filter { d -> dir?.let { File(it, d.shortName).isDirectory } ?: false }
+        voiceCacheKey = key
+        voiceCacheValue = parsed
+        return parsed
     }
 
     override suspend fun listVoices(): List<Voice> {

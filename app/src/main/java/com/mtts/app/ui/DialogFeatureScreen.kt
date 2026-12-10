@@ -200,6 +200,77 @@ private fun DialogEnginePickerCard(
     }
 }
 
+/**
+ * 克隆 / sherpa 在对话功能中被拦截的说明卡。
+ *
+ * ★ 为什么必须有这张卡：这两个引擎在对话功能里会被静默回退成普通引擎
+ *   （见 DialogFeature.safeEngine）。用户配了克隆音色却听到微软的声音，
+ *   如果没有说明，第一时间会认为是功能坏了。
+ *
+ * 未解锁：警示色，写明「已被拦截」+ 如何解锁 + 去测速按钮
+ * 已解锁：正常色，写明「已允许使用」
+ */
+@Composable
+fun HeavyEngineInterceptCard() {
+    var unlocked by remember { mutableStateOf(AppPrefs.isDialogHeavyEngineUnlocked()) }
+
+    // 每次进入页面重读一次（用户可能刚在克隆页跑完测速回来）
+    LaunchedEffect(Unit) {
+        unlocked = AppPrefs.isDialogHeavyEngineUnlocked()
+    }
+
+    val warnBg = MaterialTheme.colorScheme.errorContainer
+    val warnFg = MaterialTheme.colorScheme.onErrorContainer
+    val okBg = MaterialTheme.colorScheme.secondaryContainer
+    val okFg = MaterialTheme.colorScheme.onSecondaryContainer
+
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = if (unlocked) okBg else warnBg),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        shape = MaterialTheme.shapes.large
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (unlocked) "✅" else "⚠️",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (unlocked) "克隆 / sherpa 已允许用于对话功能"
+                    else "克隆 / sherpa 在对话功能中已被拦截",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (unlocked) okFg else warnFg
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (unlocked) {
+                    "本机测速达标（RTF ≤ %.1f），对话功能可正常使用克隆与 sherpa 音色。"
+                        .format(AppPrefs.DIALOG_HEAVY_ENGINE_RTF_LIMIT)
+                } else {
+                    "对话功能会把正文拆成多段逐段合成，克隆与 sherpa 单段耗时较高，" +
+                        "一段长文可能要等几十秒。因此在对话功能里它们会被自动替换成普通引擎" +
+                        "（通常是微软）—— 你配的音色不会变，但朗读声音不是克隆音色。\n\n" +
+                        "解锁方式：到「克隆音色」页跑一次实时测速，RTF ≤ %.1f 即自动解锁。"
+                        .format(AppPrefs.DIALOG_HEAVY_ENGINE_RTF_LIMIT)
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (unlocked) okFg else warnFg
+            )
+            if (!unlocked) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "被拦截的引擎：克隆（zipvoice）、sherpa",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = warnFg.copy(alpha = 0.75f)
+                )
+            }
+        }
+    }
+}
+
 /** 对话功能主入口 —— 总开关 + 四个子功能卡片 */
 @Composable
 fun DialogFeatureHome(vm: MainViewModel) {
@@ -237,6 +308,13 @@ fun DialogFeatureHome(vm: MainViewModel) {
                 })
             }
         }
+
+        // ★ 克隆 / sherpa 拦截说明
+        //
+        //   这两个引擎在对话功能里会被静默回退成普通引擎。如果不说清楚，
+        //   用户听到的是微软的声音、配的是克隆音色，会直接当成 bug。
+        //   所以这里常驻一张说明卡：未解锁=警示色，已解锁=正常色。
+        HeavyEngineInterceptCard()
 
         // 旁白
         Card(

@@ -31,3 +31,9 @@ __pycache__/
 *.pyc
 *.pyo
 
+
+# 解包残留（apktool 解 APK 时把 dex 落到源码目录，从未入库）
+*.dex
+
+# NER 原型里 bertmini 模型与 assets/ner 是同一份（md5 相同），不入库避免重复 13MB
+tools/ner_proto/bertmini/*.onnx

@@ -116,7 +116,7 @@ object FileLog {
         // ★ MttsLog.mirror 传过来的 sub 带 "mtts/" 前缀（"mtts/Tts"），必须先剥掉再匹配，
         //   否则 D 级主流程行（seg[...]、bgm 等）全被过滤，朗读日志只剩 I/W 级、看不到真实分段音色
         val s = sub.removePrefix("mtts/")
-        return s == "Tts" || s == "Vm" || s == "BGM" || s == "FileLog"
+        return s == "Tts" || s == "Vm" || s == "BGM" || s == "FileLog" || s == "ZipVoice"
     }
 
     /** 读取今天的朗读日志（用户可读，默认展示） */

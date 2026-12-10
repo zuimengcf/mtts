@@ -481,7 +481,14 @@ object TextPreprocessor {
      */
     private val BUILTIN_POLY = """
 长|长江→常江|长城→常城|长征→常征|漫长→漫常|延长→延常|长度→常度|很长→很常|长短→常短|市长→市掌|校长→校掌|班长→班掌|队长→队掌|家长→家掌
-行|行走→形走|行动→形动|行人→形人|进行→进形|五行→五形|行列→杭列|行为→形为|步行→步形|自行车→自行形|银行→银杭|行业→杭业|排行→排杭
+率|率领→帅领|效率→效律|概率→概律|速率→速律|频率→频律|圆周率→圆周律|出勤率→出勤律|生产率→生产律
+行|行走→形走|行动→形动|行人→形人|进行→进形|五行→五形|行列→杭列|行为→形为|步行→步形|自行车→自行形|银行→银杭|行业→杭业|排行→排杭|行长→行掌
+壳|地壳→地峭
+厦|厦门→夏门
+燕|燕京→烟京|燕山→烟山|燕国→烟国|姓燕→姓烟
+殷|殷红→烟红
+龟|龟裂→军裂
+单|单于→禅于|单县→善县|姓单→姓善
 重|重要→众要|重点→众点|重量→众量|体重→体众|举重→举众|重病→众病|尊重→尊众|沉重→沉众|重中之重→众中之重|重来→崇来|重新→崇新|重复→崇复|重叠→崇叠|重庆→崇庆
 得|得到→德到|得意→德意|得分→德分|获得→获德|不得→不德
 还|还有→孩有|还是→孩是|还要→孩要|还没→孩没|还好→孩好|还钱→环钱|还给→环给|归还→归环|退还→退环|还清→环清|偿还→偿环
@@ -489,12 +496,13 @@ object TextPreprocessor {
 种|种类→肿类|品种→肿品|各种→各肿|一种→一肿|种子→肿子|种地→众地|种田→众田|种植→众植|播种→播众|种菜→众菜|种花→众花
 数|数字→树字|数量→树量|数学→树学|数据→树据|数目→树目|数落→蜀落|数不清→蜀不清|数一数二→蜀一蜀二
 少|少年→绍年|少女→绍女|少爷→绍爷
-教|教书→交书|教课→交课|教唆→叫唆
+强|勉强→勉抢|强迫→抢迫|强求→抢求|强词夺理→抢词夺理|牵强→牵抢|强人所难→抢人所难
+教|教书→交书|教课→交课
 看|看守→刊守|看门→刊门|看管→刊管|看家→刊家
 着|穿着→穿卓|沉着→沉卓|着手→卓手
 没|没有→煤有|没事→煤事|没人→煤人|没空→煤空|没关系→煤关系|没用→煤用|沉没→沉沫|淹没→淹沫|出没→出沫
 藏|宝藏→宝葬|西藏→西葬
-弹|弹琴→谈琴|弹奏→谈奏|子弹→子蛋|导弹→导蛋|炮弹→炮蛋|弹弓→蛋弓|弹性→蛋性
+弹|弹琴→谈琴|弹奏→谈奏|子弹→子蛋|导弹→导蛋|炮弹→炮蛋|弹弓→蛋弓
 降|降落→酱落|下降→下酱|降温→酱温|降价→酱价|投降→投祥|降服→祥服|降伏→祥伏
 折|折腾→遮腾|折断→哲断|折返→哲返|骨折→骨哲|折腰→哲腰|对折→对哲|折本→舌本|折了→舌了
 和|唱和→唱贺|附和→附贺|和面→活面
@@ -510,23 +518,27 @@ object TextPreprocessor {
 喝|喝令→褐令|喝住→褐住|大喝一声→大褐一声
 空|空地→控地|空闲→控闲|空着→控着|有空→有控|没空→没控
 打|一打→一答
-假|真假→真钾|假牙→钾牙|假冒→钾冒|假货→钾货|放假→放价
+假|真假→真钾|假牙→钾牙|假冒→钾冒|假货→钾货|放假→放价|请假→请价|假条→价条|休假→休价|假期→价期|请假条→请价条
 模|模糊→摩糊
+仿|仿佛→仿扶
 参|人参→人身|海参→海身
 观|道观→道贯|寺观→寺贯
 冠|沐猴而冠→沐猴而罐
 血|吐血→吐写|流血→流写|血淋淋→写淋淋|血糊糊→写糊糊
 旋|旋转→玄转|旋律→玄律|盘旋→盘玄|回旋→回玄|旋涡→玄涡
-任|任丘→仁丘|任县→仁县|任他去吧→仁他去吧
+露|露面→漏面|露脸→漏脸|露马脚→漏马脚|露馅→漏馅|露怯→漏怯|露头→漏头
+任|任丘→仁丘|任县→仁县
 将|将领→酱领|将士→酱士|将官→酱官|将门→酱门|麻将→麻酱
 为|为官→围官|为人→围人|为何→喂何|为谁→喂谁
 相|相声→项声|相机→项机|宰相→宰项|首相→首项|照相→照项|看相→看项
 兴|即兴→即性|助兴→助性|兴致→性致
-朝|朝廷→潮廷|朝代→潮代|朝拜→潮拜|朝向→潮向|朝见→潮见
-都|首都→首督|都市→督市|成都→成督|大都→大督
+朝|朝廷→潮廷|朝代→潮代|朝拜→潮拜|朝向→潮向|朝见→潮见|朝气→昭气|朝霞→昭霞|朝暮→昭暮|朝夕→昭夕|今朝→今昭|一朝→一昭
+都|首都→首督|都市→督市|成都→成督
 子|子夜→紫夜|子时→紫时|甲子→甲紫
 片|片子→篇子
-的|的确→涤确|目的→目地|有的放矢→有地放矢|无的放矢→无地放矢|众矢之的→众矢之地
+载|记载→记宰|载重→在重|装载→在装|载货→在货|载体→在体|载客→在客|载人→在人|下载→下在|超载→超在|满载→满在
+的|的确→涤确|目的→目地|有的放矢→有地放矢|无的放矢→无地放矢|众矢之的→众矢之地|的士→滴士|打的→打滴
+结|结实→接实|结巴→接巴|结果子→接果子|结结巴巴→接接巴巴
 倒|倒水→到水|倒影→到影|倒是→到是|倒不如→到不如|倒过来→到过来
 应|应酬→映酬|应变→映变|效应→效映|应声→映声
 分|身分→身份|分量→份量|处分→处份|本分→本份|分外→份外
@@ -690,14 +702,18 @@ object TextPreprocessor {
         return out
     }
 
-    /** 用多音字 PolyEntry 列表应用替换（按上下文整词替换为同音词） */
+    /** 用多音字 PolyEntry 列表应用替换（按上下文整词替换为同音词）。
+     *  注：规则词是「上下文词」而非孤立词——如「还有→孩有」在句中通常前后都是汉字
+     *  （「这里还有」），所以**不能**加汉字边界（会令绝大多数规则失效）；
+     *  保持子串 replace，但按规则词长度降序替换，让长词优先命中，
+     *  避免「重中之重」被「重要→众要」等短规则先切碎。 */
     private fun applyPolyEntries(text: String, entries: List<PolyEntry>): String {
+        val all = entries.flatMap { e -> e.rules }
+            .filter { it.activate && it.word.isNotEmpty() && it.target.isNotEmpty() }
+            .sortedByDescending { it.word.length }   // ★ 长词优先，防短规则先命中长词内部
         var out = text
-        for (e in entries) {
-            for (r in e.rules) {
-                if (!r.activate || r.word.isEmpty() || r.target.isEmpty()) continue
-                out = out.replace(r.word, r.target)
-            }
+        for (r in all) {
+            out = out.replace(r.word, r.target)
         }
         return out
     }
@@ -818,8 +834,94 @@ object TextPreprocessor {
         return PAUSE_RE.findAll(text).map { it.groupValues[1].toIntOrNull() ?: 0 }.filter { it > 0 }.toList()
     }
 
+    /**
+     * 音效类别：把具体音效名归到「类」上，用于同类 120 秒冷却。
+     *
+     * 规则（按优先级）：
+     *  1. 去掉扩展名（.mp3/.wav/…）
+     *  2. 去掉末尾的编号/序号（`门开2`、`门开_01`、`门开-3` → `门开`）
+     *  3. 对常见的「动作/方向」后缀做归一：
+     *     `门开`/`门关`/`门响`/`门被推开` → `门`；`脚步声`/`脚步` → `脚步`；
+     *     `雷声`/`雷鸣` → `雷`；`雨声`/`下雨` → `雨`
+     *
+     * ★ 为什么要归一：音效库里同一类往往有多个文件（开、关、吱呀），
+     *   若按文件名锁，「门开」锁不住「门关」，同类声音仍会连响。
+     */
+    fun sfxCategoryOf(name: String): String {
+        var s = name.trim()
+        // 1) 去扩展名
+        val dot = s.lastIndexOf('.')
+        if (dot > 0 && s.length - dot <= 5) s = s.substring(0, dot)
+        // 2) 去末尾编号（含下划线/横杠/空格分隔）
+        s = Regex("""[\s_\-]*\d+$""").replace(s, "")
+        if (s.isEmpty()) s = name.trim()
+        // 3) 常见后缀归一（先长后短，避免「门被推开」只消掉「开」）
+        for ((suffix, base) in SFX_CATEGORY_SUFFIXES) {
+            // ★ 用 >= 而不是 >：「门开」「锁门」这类名字恰好等于后缀，
+            //   用 > 会整条匹配不到，同一个门类被拆成「门开」「门关」「锁门」三种。
+            if (s.length >= suffix.length && s.endsWith(suffix)) {
+                return base
+            }
+        }
+        return s
+    }
+
+    /** 音效类别归一表：后缀 → 归到哪一类。顺序重要（长的在前） */
+    private val SFX_CATEGORY_SUFFIXES = listOf(
+        // —— 门 ——
+        "被推开" to "门", "被踹开" to "门", "被撞开" to "门", "被关上" to "门",
+        "开门" to "门", "关门" to "门", "门开" to "门", "门关" to "门",
+        "门响" to "门", "门声" to "门", "敲门" to "门", "推门" to "门",
+        "踹门" to "门", "锁门" to "门", "吱呀" to "门", "砰" to "门",
+        // —— 脚步 ——
+        "脚步声" to "脚步", "脚步" to "脚步", "走路声" to "脚步", "走路" to "脚步",
+        // —— 天气 ——
+        "下雨声" to "雨", "雨声" to "雨", "下雨" to "雨", "小雨" to "雨", "大雨" to "雨",
+        "雷声" to "雷", "雷鸣" to "雷", "打雷" to "雷", "轰隆" to "雷",
+        "风声" to "风", "刮风" to "风",
+        // —— 人 ——
+        "心跳声" to "心跳", "心跳" to "心跳",
+        "呼吸声" to "呼吸", "呼吸" to "呼吸", "喘气" to "呼吸",
+        // —— 动物 ——
+        "狗吠" to "狗", "狗叫" to "狗", "犬吠" to "狗", "低吼" to "狗", "嘶吼" to "狗",
+        "猫叫" to "猫", "喵" to "猫",
+        "马嘶" to "马", "马鸣" to "马",
+        "鸟鸣" to "鸟", "鸟叫" to "鸟",
+        // —— 器物/魔法 ——
+        "铃声" to "铃", "铃" to "铃",
+        "手机" to "手机", "电话" to "电话",
+        "闪光" to "魔法", "闪亮" to "魔法", "咒语" to "魔法", "魔法" to "魔法",
+        "爆炸" to "爆炸",
+        "枪声" to "枪", "枪" to "枪",
+        "剑" to "剑", "刀" to "刀"
+    )
+
     /** 剥离停顿标记，返回纯净文本（供引擎合成用） */
     fun stripPauses(text: String): String = text.replace(PAUSE_RE, "")
+
+    /**
+     * 按停顿标记切分文本，返回 [(文本段, 该段之后的停顿毫秒)]。
+     *
+     * ★ 为什么需要它：只取 [extractPauses] 再 [stripPauses] 合成，
+     *   会丢掉「停顿发生在句子的哪个位置」，只能把全部静音堆在末尾。
+     *   结果是标记写着 `⟨pause:150⟩` 却在句子中间听不到停顿 ——
+     *   用户反馈「没有停顿」就是这个原因。
+     *   正确做法是按标记把文本切成多段，段间插入对应静音。
+     *
+     * 例：`你好，⟨pause:150⟩世界。` → [("你好，", 150), ("世界。", 0)]
+     */
+    fun splitByPauses(text: String): List<Pair<String, Int>> {
+        val out = ArrayList<Pair<String, Int>>()
+        var last = 0
+        for (m in PAUSE_RE.findAll(text)) {
+            val seg = text.substring(last, m.range.first)
+            val ms = m.groupValues[1].toIntOrNull() ?: 0
+            out.add(seg to ms)
+            last = m.range.last + 1
+        }
+        out.add(text.substring(last) to 0)
+        return out
+    }
 
     // ---------- 内置小规则（保底，仅当语音包无 replaces.yaml 时兜底常见符号） ----------
 
@@ -945,13 +1047,39 @@ object TextPreprocessor {
         "🦅" to "老鹰",
         "🦢" to "天鹅"
     )
-/** 标点停顿规则（默认 50ms，保留标点本身并**追加**停顿标记） */
-    private val PUNCT_PAUSE = listOf(
-        Triple(Regex("\\.{2,}|…+"), 50, "省略号停顿"),
-        Triple(Regex("[。！？!?]"), 50, "句末停顿"),
-        Triple(Regex("[，,、；;]"), 50, "句中停顿"),
-        Triple(Regex("[：:]"), 50, "冒号停顿"),
-        Triple(Regex("[—–-]{1,2}"), 50, "破折号停顿")
+/**
+     * 标点停顿档位。
+     *
+     * ★ 三档统一模型（不再按毫秒配置，旧毫秒规则已废弃、不兼容）。
+     *
+     *  - [ENGINE_READ]     引擎直读：标点原样交给引擎，停顿完全由引擎自己决定。
+     *  - [ENGINE_READ_X2]  引擎直读 x2：标点重复一次再交给引擎（`，` → `，，`），
+     *                      引擎读到的停顿自然翻倍，但仍是引擎自己的节奏。
+     *  - [APPEND_GAP]      追加间隔（拆句）：标点后追加一段固定静音，等效于把句子拆开。
+     */
+    enum class PunctMode(val label: String) {
+        ENGINE_READ("引擎直读"),
+        ENGINE_READ_X2("引擎直读x2"),
+        APPEND_GAP("追加间隔（拆句）");
+
+        companion object {
+            fun fromName(n: String?): PunctMode? =
+                entries.firstOrNull { it.name == n }
+        }
+    }
+
+    /** 「追加间隔（拆句）」档位的固定静音长度（毫秒）。
+     *  ★ 刻意不在 UI 暴露：用户按档位选择语义，而不是手调数字。 */
+    const val PUNCT_GAP_MS = 150
+
+    /** 标点规则（新模型：类别 → 档位）。
+     *  ★ 旧版这里是 Triple(正则, 毫秒, 名称)，毫秒制已整体废弃、不与旧配置兼容。 */
+    private val PUNCT_RULES = listOf(
+        Triple(Regex("\\.{2,}|…+"), PunctMode.APPEND_GAP, "省略号"),
+        Triple(Regex("[。！？!?]"), PunctMode.ENGINE_READ, "句末"),
+        Triple(Regex("[，,、；;]"), PunctMode.ENGINE_READ, "句中"),
+        Triple(Regex("[：:]"), PunctMode.ENGINE_READ, "冒号"),
+        Triple(Regex("[—–-]{1,2}"), PunctMode.ENGINE_READ, "破折号")
     )
 
     // ==================== ★ emoji/标点/智能/内置替换 覆盖机制（对齐多音字 PolyOverride） ====================
@@ -1058,19 +1186,20 @@ object TextPreprocessor {
         setOverride(KEY_EMOJI_OVERRIDES, emoji, EMOJI_MAP[emoji], newWord, enabled, deleted)
     }
 
-    /** 标点停顿规则（暴露给 UI：pattern 正则源文本 / ms / 名称 / 开关） */
+    /** 标点规则（暴露给 UI：pattern 正则源文本 / 档位 / 名称 / 开关）
+     *  ★ 新模型：档位取代毫秒。旧版 ms 字段已移除，旧配置不兼容。 */
     data class PunctRule(
         val pattern: String,
-        val ms: Int,
+        val mode: PunctMode,
         val name: String,
         val enabled: Boolean = true
     )
 
-    private fun builtinPunctRules(): List<PunctRule> = PUNCT_PAUSE.map { (re, ms, name) ->
-        PunctRule(pattern = re.pattern, ms = ms, name = name)
+    private fun builtinPunctRules(): List<PunctRule> = PUNCT_RULES.map { (re, mode, name) ->
+        PunctRule(pattern = re.pattern, mode = mode, name = name)
     }
 
-    /** 加载应用覆盖后的标点停顿规则 */
+    /** 加载应用覆盖后的标点规则（覆盖值存档位枚举名） */
     fun loadPunctRules(): List<PunctRule> {
         val ov = loadOverrides(KEY_PUNCT_OVERRIDES)
         val out = ArrayList<PunctRule>()
@@ -1078,17 +1207,20 @@ object TextPreprocessor {
             val o = ov[r.pattern]
             when {
                 o?.deleted == true -> {}                                       // 已删除
-                o != null -> if (o.enabled) out.add(r.copy(ms = o.edit.toIntOrNull() ?: r.ms))
+                o != null -> if (o.enabled) {
+                    // edit 存的是 PunctMode.name；解析不出（旧配置残留）则退回内置档位
+                    out.add(r.copy(mode = PunctMode.fromName(o.edit) ?: r.mode))
+                }
                 else -> out.add(r)
             }
         }
         return out
     }
 
-    /** 设置标点停顿覆盖（key=正则源文本；与内置一致自动清理） */
-    fun setPunctOverride(pattern: String, newMs: Int, enabled: Boolean, deleted: Boolean) {
-        val builtin = builtinPunctRules().firstOrNull { it.pattern == pattern }?.ms?.toString()
-        setOverride(KEY_PUNCT_OVERRIDES, pattern, builtin, newMs.toString(), enabled, deleted)
+    /** 设置标点档位覆盖（key=正则源文本；与内置一致自动清理） */
+    fun setPunctOverride(pattern: String, mode: PunctMode, enabled: Boolean, deleted: Boolean) {
+        val builtin = builtinPunctRules().firstOrNull { it.pattern == pattern }?.mode?.name
+        setOverride(KEY_PUNCT_OVERRIDES, pattern, builtin, mode.name, enabled, deleted)
     }
 
     /** 加载应用覆盖后的智能识别规则（✎可编辑值/标签、开关、删除） */
@@ -1131,37 +1263,92 @@ object TextPreprocessor {
         return out
     }
 
-    /** 标点 → 停顿标记：**保留标点本身**，在其后**追加**停顿标记（不替换标点）。
-     *  例：`你好，世界。` → `你好，⟨pause:50⟩世界。⟨pause:50⟩`
-     *  （旧实现用 `replace` 把标点替换成标记，会丢失标点的语义；现改为追加语义。）
-     *  使用 regex.find 逐位匹配后再在末尾追加 marker，跳过匹配之间的字符。 */
-    private fun applyPunctPause(text: String): String {
-        // ★ 标记保护：多条规则顺序跑时，前一条规则刚注入的 ⟨pause:50⟩ 里的英文冒号 `:`
-        //   会被「冒号停顿」规则再次命中，产生 ⟨pause:⟨pause:50⟩50⟩ 双重嵌套。
-        //   修法：每次跑正则前把已有标记占位化，跑完再还原。
-        val stored = ArrayList<String>()
-        var out = protectInto(text, stored)
-        for (r in loadPunctRules()) {
-            try {
-                val re = Regex(r.pattern)
-                val marker = PAUSE_PREFIX + r.ms + PAUSE_SUFFIX
-                val sb = StringBuilder()
-                var last = 0
-                for (m in re.findAll(out)) {
-                    sb.append(out, last, m.range.start)
-                    sb.append(out.substring(m.range))   // ★ 保留标点本身
-                    sb.append(marker)                   // ★ 追加停顿标记
-                    last = m.range.endInclusive + 1
-                }
-                sb.append(out.substring(last))
-                out = sb.toString()
-                out = protectInto(out, stored)          // ★ 保护本轮新注入的标记，防止下一条规则命中
-            } catch (_: Exception) { /* 忽略 */ }
+    /** 计算字符串中「引号内部」的区间（用于让拆句跳过对白内部标点）。
+     *
+     *  支持中文双引号 “ ”、单引号 ‘ ’、书名式引号 「」 『』，以及 ASCII 双引号（奇偶配对）。
+     *  未闭合的引号视为延伸到文末（保守：宁可当作对白，也不误拆）。
+     *
+     *  ★ 为什么每轮都要重算：applyPunctPause 每跑一条规则前会 protectInto，
+     *    把已有标记替换成短占位符，位置会漂移。引号字符本身不受保护，
+     *    所以在「当前 out」上重算区间，得到的下标与本次匹配是同一坐标系。
+     */
+    private fun quotedRanges(s: String): List<IntRange> {
+        val out = ArrayList<IntRange>()
+        var open = -1
+        var asciiOpen = -1
+        for (i in s.indices) {
+            when (s[i]) {
+                '“', '「', '『', '‘' -> if (open < 0) open = i
+                '”', '」', '』', '’' -> if (open >= 0) { out.add(open..i); open = -1 }
+                '"' -> if (asciiOpen < 0) asciiOpen = i else { out.add(asciiOpen..i); asciiOpen = -1 }
+            }
         }
-        return restoreMarkers(out, stored)
+        if (open >= 0) out.add(open..s.length - 1)
+        if (asciiOpen >= 0) out.add(asciiOpen..s.length - 1)
+        return out
     }
 
-    /** 表情符号处理主入口：emoji→文字 + 标点→停顿 */
+    /** 标点按档位处理（保留标点本身）。
+     *
+     *  ★ 新三档模型，旧毫秒追加方式已废弃：
+     *   - [PunctMode.ENGINE_READ]    原样保留标点，不注入任何标记 → 停顿由引擎自己决定
+     *   - [PunctMode.ENGINE_READ_X2] 标点重复一次（`，` → `，，`）→ 引擎读到的停顿翻倍
+     *   - [PunctMode.APPEND_GAP]     标点后追加 ⟨pause:PUNCT_GAP_MS⟩ 静音 → 等效拆句
+     *
+     *  ★ 拆句忽略对白内部标点：处于引号（“ ” ‘ ’ 「」 『』 ""）之间的标点，
+     *    即使规则是「追加间隔（拆句）」也不加静音 —— 对白是一个整体，不该被拆断。
+     *    引擎直读 / 直读x2 两档不受此限制（它们不打断语流，只是让引擎自己处理）。
+     *
+     *  例（省略号=追加间隔）：
+     *    `你好。这样……`      →  `你好。这样……⟨pause:150⟩`
+     *    `他说：“好的。”`     →  `他说：“好的。”`（引号内不加）
+     */
+    private fun applyPunctPause(text: String): String {
+         // ★ 标记保护：多条规则顺序跑时，前一条规则刚注入的 ⟨pause:150⟩ 里的英文冒号 `:`
+         //   会被「冒号」规则再次命中，产生 ⟨pause:⟨pause:150⟩150⟩ 双重嵌套。
+         //   修法：每次跑正则前把已有标记占位化，跑完再还原。
+         val stored = ArrayList<String>()
+         var out = protectInto(text, stored)
+         for (r in loadPunctRules()) {
+             try {
+                 val re = Regex(r.pattern)
+                 // 当前 out 上的对白区间（与下面 findAll 的坐标系一致）
+                 val quoted = if (r.mode == PunctMode.APPEND_GAP) quotedRanges(out) else emptyList()
+                 val sb = StringBuilder()
+                 var last = 0
+                 for (m in re.findAll(out)) {
+                     sb.append(out, last, m.range.start)
+                     sb.append(out.substring(m.range))   // ★ 始终保留标点本身
+                     val inQuote = quoted.any { m.range.start in it }
+                     when (r.mode) {
+                         // 引擎直读：什么都不加，让引擎按自己的节奏处理这个标点
+                         PunctMode.ENGINE_READ -> {}
+                         // 引擎直读 x2：把标点再重复一遍，引擎自然读出更长停顿
+                         PunctMode.ENGINE_READ_X2 -> sb.append(m.value)
+                         // 追加间隔（拆句）：标点后追加固定静音；对白内部不加
+                         PunctMode.APPEND_GAP ->
+                             if (!inQuote) sb.append(PAUSE_PREFIX + PUNCT_GAP_MS + PAUSE_SUFFIX)
+                     }
+                     last = m.range.endInclusive + 1
+                 }
+                 sb.append(out.substring(last))
+                 out = sb.toString()
+                 out = protectInto(out, stored)          // ★ 保护本轮新注入的标记，防止下一条规则命中
+             } catch (_: Exception) { /* 忽略 */ }
+         }
+         return restoreMarkers(out, stored)
+     }
+
+    /**
+     * 预览/试听专用：**无视开关**，强制跑一遍标点档位处理。
+     *
+     * ★ 为什么不复用 [applyEmojiFeature]：那个受「启用表情符号处理」开关控制，
+     *   开关关着就直接返回原文，用户在规则页点「转换预览/试听」时看不到任何变化，
+     *   会误以为改动没生效。预览的意义就是「看见改动」，所以这里绕开开关。
+     */
+    fun previewEmojiFeature(text: String): String = applyPunctPause(applyEmoji(text))
+
+    /** 表情符号处理主入口：emoji→文字 + 标点→停顿（受开关控制，正常运行路径） */
     fun applyEmojiFeature(text: String): String {
         if (!isEmojiEnabled()) return text
         return applyPunctPause(applyEmoji(text))

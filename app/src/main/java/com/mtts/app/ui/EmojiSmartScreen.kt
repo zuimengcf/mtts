@@ -32,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -99,11 +100,12 @@ fun EmojiContent(
                 Spacer(Modifier.height(8.dp))
                 Row {
                     AppPrimaryButton(text = "转换预览", onClick = {
-                        testOut = TextPreprocessor.applyEmojiFeature(testIn)
+                        testOut = TextPreprocessor.previewEmojiFeature(testIn)
                     }, modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
                     AppOutlinedButton(text = "试听", onClick = {
-                        testOut = TextPreprocessor.applyEmojiFeature(testIn)
+                        // ★ 用 preview 入口（无视开关），否则开关关着时试听与原文完全一样
+                        testOut = TextPreprocessor.previewEmojiFeature(testIn)
                         vm.playText(testOut)
                     }, modifier = Modifier.weight(1f))
                 }
@@ -152,20 +154,20 @@ fun EmojiContent(
             // 标点 → 停顿规则
             item {
                 SectionCard(
-                    title = "标点 → 停顿规则（${punctFiltered.size}）",
-                    subtitle = "读到这类标点即插入停顿（毫秒），让朗读有节奏。"
+                    title = "标点 → 停顿档位（${punctFiltered.size}）",
+                    subtitle = "每一类标点选一个档位：引擎直读 / 引擎直读x2 / 追加间隔（拆句）。"
                 ) {
                     if (punctFiltered.isEmpty()) {
                         Text("无匹配的标点规则", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
                         punctFiltered.forEach { p ->
                             RuleRow(
-                                text = "${p.name}   →  ${p.ms}ms",
+                                text = "${p.name}   →  ${p.mode.label}",
                                 sub = p.pattern,
                                 enabled = p.enabled,
-                                onToggle = { TextPreprocessor.setPunctOverride(p.pattern, p.ms, it, false); reload() },
+                                onToggle = { TextPreprocessor.setPunctOverride(p.pattern, p.mode, it, false); reload() },
                                 onEdit = { editingPunct = p },
-                                onDelete = { TextPreprocessor.setPunctOverride(p.pattern, p.ms, true, true); reload() },
+                                onDelete = { TextPreprocessor.setPunctOverride(p.pattern, p.mode, true, true); reload() },
                                 onPlay = { vm.playText("试听标点停顿。句号。逗号，省略号……") }
                             )
                         }
@@ -223,21 +225,29 @@ fun EmojiContent(
     }
 
     editingPunct?.let { p ->
-        var ms by remember { mutableStateOf(p.ms.toString()) }
+        var mode by remember { mutableStateOf(p.mode) }
         AlertDialog(
             onDismissRequest = { editingPunct = null },
-            title = { Text("编辑标点停顿 · ${p.name}") },
+            title = { Text("编辑标点档位 · ${p.name}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = p.pattern, onValueChange = {}, enabled = false,
                         modifier = Modifier.fillMaxWidth(), label = { Text("标点（正则）") }, singleLine = true)
-                    OutlinedTextField(value = ms, onValueChange = { ms = it.filter(Char::isDigit) },
-                        modifier = Modifier.fillMaxWidth(), label = { Text("停顿毫秒") }, singleLine = true)
+                    Text("停顿档位", style = MaterialTheme.typography.labelMedium)
+                    TextPreprocessor.PunctMode.entries.forEach { m ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable { mode = m }
+                        ) {
+                            RadioButton(selected = mode == m, onClick = { mode = m })
+                            Text(m.label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    TextPreprocessor.setPunctOverride(p.pattern, ms.toIntOrNull() ?: p.ms, true, false)
+                    TextPreprocessor.setPunctOverride(p.pattern, mode, true, false)
                     editingPunct = null
                     reload()
                 }) { Text("保存") }
@@ -298,12 +308,12 @@ fun EmojiContent(
                             items(punctHits.size) { i ->
                                 val p = punctHits[i]
                                 RuleRow(
-                                    text = "${p.name}   →  ${p.ms}ms",
+                                    text = "${p.name}   →  ${p.mode.label}",
                                     sub = p.pattern,
                                     enabled = p.enabled,
-                                    onToggle = { TextPreprocessor.setPunctOverride(p.pattern, p.ms, it, false); reload() },
+                                    onToggle = { TextPreprocessor.setPunctOverride(p.pattern, p.mode, it, false); reload() },
                                     onEdit = { editingPunct = p; onCloseSearch() },
-                                    onDelete = { TextPreprocessor.setPunctOverride(p.pattern, p.ms, true, true); reload() },
+                                    onDelete = { TextPreprocessor.setPunctOverride(p.pattern, p.mode, true, true); reload() },
                                     onPlay = { vm.playText("试听标点停顿。句号。逗号，省略号……") }
                                 )
                             }

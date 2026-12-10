@@ -541,6 +541,22 @@ object DialogFeature {
     @Volatile private var narratorIdx: Int = -1
     private val narratorRnd = java.util.Random()
 
+    /** 对话功能是否允许使用该引擎。
+     *
+     * 重引擎（克隆 zipvoice / sherpa）默认禁止，需先测速解锁。
+     * 用于在分配音色时把重引擎替换掉，避免某一角色绑定了克隆音色后
+     * 整段朗读卡住。
+     */
+    private fun allowEngineInDialog(code: String): Boolean =
+        !AppPrefs.isHeavyEngine(code) || AppPrefs.isDialogHeavyEngineUnlocked()
+
+    /** 把引擎代码规整成对话功能可用的：重引擎未解锁时回退到 fallback */
+    private fun safeEngine(code: String, fallback: String): String =
+        if (allowEngineInDialog(code)) code
+        else if (allowEngineInDialog(fallback)) fallback
+        else if (allowEngineInDialog("microsoft")) "microsoft"
+        else fallback
+
     fun process(
         text: String,
         engineVoicesByEngine: (String) -> List<com.mtts.app.engine.Voice>,
@@ -550,12 +566,25 @@ object DialogFeature {
         if (!AppPrefs.isDialogFeatureEnabled()) return null
         if (text.isBlank()) return null
 
+        // ★★ 重引擎拦截：克隆（zipvoice）/ sherpa 需要先测速解锁。
+        //
+        //   对话功能把正文按角色拆成多段，每段单独合成一次。克隆与 sherpa 单次
+        //   合成耗时高（RTF 常 >1），十几段就是几十秒，实际体验无法接受。
+        //   因此默认把它们排除在对话功能之外；用户跑过实时测速、确认设备够快后
+        //   （RTF ≤ AppPrefs.DIALOG_HEAVY_ENGINE_RTF_LIMIT）才放开。
+        //
+        //   拦截方式不是直接报错，而是把默认引擎替换成普通引擎、并让后续
+        //   resolveCharacterVoice 跳过重引擎，保证对话功能仍可正常使用。
+        val heavyUnlocked = AppPrefs.isDialogHeavyEngineUnlocked()
+        // ★ 未解锁时把重引擎默认值回退到微软，保证对话功能仍可用
+        val defaultEngineSafe: String = safeEngine(defaultEngine, "microsoft")
+
         // ★ 被屏蔽的默认音色安全化：系统 TTS 请求的默认音色若被屏蔽，
         //   自动回退到该引擎第一个未屏蔽音色（彻底关闭，避免整段仍读出来）。
         var defaultV = defaultVoice
-        if (defaultV.isNotBlank() && AppPrefs.isVoiceMuted(defaultEngine, defaultV)) {
-            defaultV = engineVoicesByEngine(defaultEngine)
-                .firstOrNull { !AppPrefs.isVoiceMuted(defaultEngine, it.shortName) }?.shortName ?: defaultV
+        if (defaultV.isNotBlank() && AppPrefs.isVoiceMuted(defaultEngineSafe, defaultV)) {
+            defaultV = engineVoicesByEngine(defaultEngineSafe)
+                .firstOrNull { !AppPrefs.isVoiceMuted(defaultEngineSafe, it.shortName) }?.shortName ?: defaultV
         }
 
         val characters = AppPrefs.loadCharacters()
@@ -592,7 +621,7 @@ object DialogFeature {
             }
             availableNarrators[narratorIdx]
         }
-        val narratorEng = narrator?.engineCode ?: defaultEngine
+        val narratorEng = narrator?.let { safeEngine(it.engineCode, defaultEngineSafe) } ?: defaultEngineSafe
         val narratorVoice = narrator?.voice?.ifBlank { defaultV } ?: defaultV
 
         for (seg in segs) {
@@ -608,20 +637,20 @@ object DialogFeature {
 } else {
                  // 对白段：识别说话人 → 分配音色（角色绑定发言人之一；未识别出则按分配模式轮询发言人表）
                  val speaker = identifySpeaker(lastNarration, characters, namePool)
-                 var eng = defaultEngine
+                 var eng = defaultEngineSafe
                  var voice = defaultV
                  if (speaker.isNotBlank()) {
                   val char = characters.firstOrNull { it.name == speaker }
                   if (char != null) {
-                        val (ce, cv) = resolveCharacterVoice(char, engineVoicesByEngine, defaultEngine)
-                        eng = ce
+                        val (ce, cv) = resolveCharacterVoice(char, engineVoicesByEngine, defaultEngineSafe)
+                        eng = safeEngine(ce, defaultEngineSafe)
                         voice = cv.ifBlank { defaultV }
                     } else {
                         // ★ 识别出说话人但未注册角色：立即从发言人表（声音提供者池）稳定分配，
                         //   角色 = 绑定发言人中的一个（同一角色始终同一音色，按名 hash 稳定）。
                         val roles = TextPreprocessor.loadDialogRoles()
-                        val (ce, cv) = dialogVoiceFor(speaker, roles, TextPreprocessor.getDialogRoleMode(), defaultEngine, defaultV)
-                        eng = ce
+                        val (ce, cv) = dialogVoiceFor(speaker, roles, TextPreprocessor.getDialogRoleMode(), defaultEngineSafe, defaultV)
+                        eng = safeEngine(ce, defaultEngineSafe)
                         voice = cv
                         // 保留抽象积累（朗读满 10 次自动注册正式角色，由 UI/阈值统一管理）
                         // ★ 性别推断：名称特征词优先（苍宫月→末字"月"=女），代词兜底（他多→男）
@@ -634,8 +663,8 @@ object DialogFeature {
                     // ★ 说话人识别不出（如纯对白无前导人名）：按对白分配模式从发言人表轮询
                     //   （对齐旧对话识别：cycle=轮询换人 / same=全部用第一个 / off=不分）
                     val roles = TextPreprocessor.loadDialogRoles()
-                    val (ce, cv) = dialogVoiceFor("", roles, TextPreprocessor.getDialogRoleMode(), defaultEngine, defaultV)
-                    eng = ce
+                    val (ce, cv) = dialogVoiceFor("", roles, TextPreprocessor.getDialogRoleMode(), defaultEngineSafe, defaultV)
+                    eng = safeEngine(ce, defaultEngineSafe)
                     voice = cv
                 }
                 // 情感规则（诗句等）→ 可换发言人/调速
@@ -646,7 +675,8 @@ object DialogFeature {
                     // 被屏蔽的音色不生效（彻底关闭）
                     if (emo.engineCode.isNotBlank() && emo.voice.isNotBlank() &&
                         !AppPrefs.isVoiceMuted(emo.engineCode, emo.voice)) {
-                        eng = emo.engineCode
+                        // ★ 情绪规则也可能指向重引擎，同样要过拦截
+                        eng = safeEngine(emo.engineCode, defaultEngineSafe)
                         voice = emo.voice
                     }
                     speed = emo.speed; volume = emo.volume; pitch = emo.pitch

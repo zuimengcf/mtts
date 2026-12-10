@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Rule
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
@@ -340,6 +341,8 @@ private fun TtsContent(
     val ctx = LocalContext.current
     // 合成输入框弹窗开关
     var synthOpen by remember { mutableStateOf(false) }
+    // ★ 独立 ASR 入口开关（右上角）
+    var asrOpen by remember { mutableStateOf(false) }
     var localDraft by remember { mutableStateOf(uiState.text) }
     LaunchedEffect(uiState.text) { localDraft = uiState.text }
 
@@ -356,6 +359,9 @@ private fun TtsContent(
                 }
             },
             actions = {
+                IconButton(onClick = { asrOpen = true }) {
+                    Icon(Icons.Default.RecordVoiceOver, "语音转文字 (ASR)")
+                }
                 IconButton(onClick = { synthOpen = true }) {
                     Icon(Icons.Default.Mic, ctx.getString(R.string.action_synthesize))
                 }
@@ -394,6 +400,11 @@ private fun TtsContent(
             onTextChange = { localDraft = it; vm.onTextChange(it) },
             onDismiss = { synthOpen = false }
         )
+    }
+
+    // ★ 独立 ASR 弹窗（右上角入口）
+    if (asrOpen) {
+        AsrDialog(onDismiss = { asrOpen = false })
     }
 }
 
@@ -1069,6 +1080,17 @@ private fun VoiceParamsDialog(
                 handlerRow(ctx.getString(R.string.param_volume), volume, volumeOn, { volumeOn = it }, { volume = it })
                 Spacer(Modifier.padding(4.dp))
                 handlerRow(ctx.getString(R.string.param_pitch), pitch, pitchOn, { pitchOn = it }, { pitch = it })
+
+                // ==================== 克隆音色专属推理参数 ====================
+                // 只有克隆引擎（zipvoice）的音色才有 steps/guidance/tShift
+                if (engineCode == "zipvoice") {
+                    val cv = remember(voiceKey) { com.mtts.app.engine.CloneVoiceStore.find(voiceKey) }
+                    if (cv != null) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant,
+                                          modifier = Modifier.padding(vertical = 6.dp))
+                        CloneTuningSection(cv = cv)
+                    }
+                }
             }
         },
         confirmButton = {
@@ -1086,6 +1108,111 @@ private fun VoiceParamsDialog(
             TextButton(onClick = onClose) { Text(ctx.getString(R.string.action_cancel)) }
         }
     )
+}
+
+/**
+ * 克隆音色专属推理参数（主页音色卡片「设置」弹窗内）。
+ *
+ * steps / guidance / tShift 三项都支持「跟随全局」：
+ * guidance、tShift 传 null 即表示跟随全局设置，steps 没有 null 概念，
+ * 新建时直接落全局默认值。改动即时写回 meta.json。
+ */
+@Composable
+private fun CloneTuningSection(cv: com.mtts.app.engine.CloneVoiceStore.CloneVoice) {
+    var steps by remember(cv.id) { mutableStateOf(cv.steps) }
+    var guidance by remember(cv.id) { mutableStateOf(cv.guidance) }
+    var tShift by remember(cv.id) { mutableStateOf(cv.tShift) }
+    var savedHint by remember(cv.id) { mutableStateOf("") }
+
+    fun persist(s: Int, g: Float, t: Float) {
+        val ok = com.mtts.app.engine.CloneVoiceStore.update(
+            cv.voiceId, steps = s, guidance = g, tShift = t
+        )
+        savedHint = if (ok) "✅ 已保存" else "❌ 保存失败"
+    }
+
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            "克隆音色推理参数（仅此音色生效）",
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.height(4.dp))
+
+        // ---- steps ----
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("迭代步数", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Text("$steps", style = MaterialTheme.typography.bodySmall,
+                 color = MaterialTheme.colorScheme.secondary)
+            IconButton(onClick = { if (steps > 1) { steps--; persist(steps, guidance, tShift) } },
+                       enabled = steps > 1) {
+                Icon(Icons.Default.Remove, "减小")
+            }
+            IconButton(onClick = { if (steps < 12) { steps++; persist(steps, guidance, tShift) } },
+                       enabled = steps < 12) {
+                Icon(Icons.Default.Add, "增大")
+            }
+        }
+        Text(
+            when {
+                steps <= 2 -> "最快，RTF 约 0.42；可能有轻微底噪"
+                steps == 3 -> "速度与音质折中"
+                steps == 4 -> "音质明显变好，底噪基本消失（推荐）"
+                else -> "更慢，收益很小"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.secondary
+        )
+
+        Spacer(Modifier.height(6.dp))
+
+        // ---- guidance ----
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("音色相似度", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Text(
+                "%.2f".format(guidance),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary
+            )
+            IconButton(onClick = {
+                val next = (guidance - 0.1f).coerceAtLeast(0.5f)
+                guidance = next; persist(steps, next, tShift)
+            }) { Icon(Icons.Default.Remove, "减小") }
+            IconButton(onClick = {
+                val next = (guidance + 0.1f).coerceAtMost(3.0f)
+                guidance = next; persist(steps, next, tShift)
+            }) { Icon(Icons.Default.Add, "增大") }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        // ---- tShift ----
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("时间偏移", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Text(
+                "%.2f".format(tShift),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary
+            )
+            IconButton(onClick = {
+                val next = (tShift - 0.05f).coerceAtLeast(0.1f)
+                tShift = next; persist(steps, guidance, next)
+            }) { Icon(Icons.Default.Remove, "减小") }
+            IconButton(onClick = {
+                val next = (tShift + 0.05f).coerceAtMost(1.2f)
+                tShift = next; persist(steps, guidance, next)
+            }) { Icon(Icons.Default.Add, "增大") }
+        }
+
+        // 重置为出厂默认（4 / 1.8 / 0.5）
+        TextButton(onClick = {
+            steps = 4; guidance = 1.8f; tShift = 0.5f; persist(4, 1.8f, 0.5f)
+        }) { Text("重置为默认（4 / 1.8 / 0.5）", style = MaterialTheme.typography.labelSmall) }
+
+        if (savedHint.isNotBlank()) {
+            Text(savedHint, style = MaterialTheme.typography.labelSmall,
+                 color = MaterialTheme.colorScheme.primary)
+        }
+    }
 }
 
 /** 侧边栏单个引擎条目 */

@@ -73,7 +73,6 @@ object AppPrefs {
     fun clearVoicePitch(voice: String) = prefs()?.edit()?.remove(KEY_VOICE_PITCH + voice)?.apply()
 
     // ---------- 全局合成参数（无 per-voice 单独配置时的回退基准） ----------
-
     private const val KEY_GLOBAL_SPEED = "global_speed"
     private const val KEY_GLOBAL_VOLUME = "global_volume"
     private const val KEY_GLOBAL_PITCH = "global_pitch"
@@ -102,6 +101,115 @@ object AppPrefs {
         val p = prefs() ?: return null
         if (!p.contains(key)) return null
         return p.getFloat(key, -1f).takeIf { it >= 0 }
+    }
+
+    // ---------- ZipVoice 克隆模型精度 ----------
+    private const val KEY_ZV_USE_INT8 = "zv_use_int8"
+
+    /**
+     * ZipVoice 是否使用 int8 量化模型（默认 true）。
+     *
+     *   true  = int8：decoder 124MB，真机实测 RTF 0.42，steps=4 音质已达标
+     *   false = 非量化：decoder 477MB，理论音质更好，但内存翻 4 倍、速度慢约 4 倍
+     *
+     * 切换后必须在下次合成前调用 ZipVoiceEngine.release()，否则仍用旧模型。
+     */
+    fun isZipVoiceInt8(): Boolean = getBoolean(KEY_ZV_USE_INT8, true)
+    fun setZipVoiceInt8(on: Boolean) = putBoolean(KEY_ZV_USE_INT8, on)
+
+    // ---------- ZipVoice 推理强度 ----------
+    private const val KEY_ZV_STEPS = "zv_steps"
+    private const val KEY_ZV_GUIDANCE = "zv_guidance"
+    private const val KEY_ZV_TSHIFT = "zv_tshift"
+    private const val KEY_ZV_WARMUP = "zv_warmup"
+
+    /**
+     * 是否在 App 启动时后台预热 ZipVoice 模型（默认 true）。
+     *
+     * 开：冷启动后多占约 180MB 内存、耗 2~3 秒 CPU，但第一次播报即时响应。
+     * 关：省内存、启动更快，代价是第一句要多等约 1.8 秒加载模型。
+     *
+     * 低内存设备（最大堆 256MB 且没有 largeHeap）建议关掉。
+     */
+    fun isZipVoiceWarmupEnabled(): Boolean = getBoolean(KEY_ZV_WARMUP, true)
+    fun setZipVoiceWarmupEnabled(on: Boolean) = putBoolean(KEY_ZV_WARMUP, on)
+
+    /**
+     * flow-matching 迭代步数（默认 4）。
+     *
+     * 这是音质与速度最直接的旋钮：
+     *   2 → RTF 0.42，但有轻微底噪（真机实测静音帧 6.5~7.8%，真人 3.6%）
+     *   4 → 底噪消失，音质"完美"，耗时约翻倍
+     *   6~8 → 边际收益很小，不建议
+     */
+    fun getZipVoiceSteps(): Int = getInt(KEY_ZV_STEPS, 4).coerceIn(1, 16)
+    fun setZipVoiceSteps(v: Int) = putInt(KEY_ZV_STEPS, v.coerceIn(1, 16))
+
+    // ===== 参考音频截断 =====
+    //
+    // ZipVoice 是零样本克隆：参考音频要和参考文本一起被编码成条件，
+    // 参考音频越长，编码耗时越长，每次合成都要付这份代价。
+    //
+    // 实测参考音频 3 秒已足够刻画音色与韵律；超过 3 秒的部分几乎不再
+    // 提升相似度，但推理时间线性上涨。所以默认收 3 秒，并提供可调值。
+    //
+    // 为什么要有 0~3 可拖动：截断点和「这句话在哪里说完」不总是一致，
+    // 固定 3 秒可能把某个字的尾音切掉（听感是音色发飘、有杂音）。
+    // 让用户能往回拉到 1.5~2.5 秒，就能避开切在字中间的位置。
+
+    private const val KEY_ZV_REF_TRIM_MS = "zv_ref_trim_ms"
+
+    /** 手动上限：容许拉到 10 秒（超过 3 秒的部分提升很小，但由用户决定） */
+    const val ZV_REF_TRIM_MAX_MS = 10_000
+
+    /** 默认截断长度：3 秒。0 = 不截断（用全长）。 */
+    const val ZV_REF_TRIM_DEFAULT_MS = 3_000
+
+    /**
+     * 参考音频截断长度（毫秒）。
+     *
+     * 范围 0~10000：
+     *   - 0        = 不截断，用参考音频全长（最慢，仅在音色异常时排查用）
+     *   - 3000     = 默认值，音色刻画已足够，推理最快
+     *   - 3000~10s = 手动放宽。当 3 秒正好切在某个字中间、听起来音色发飘时，
+     *                往上拉到能覆盖完整句子的位置即可
+     */
+    fun getZipVoiceRefTrimMs(): Int =
+        getInt(KEY_ZV_REF_TRIM_MS, ZV_REF_TRIM_DEFAULT_MS).coerceIn(0, ZV_REF_TRIM_MAX_MS)
+
+    fun setZipVoiceRefTrimMs(v: Int) =
+        putInt(KEY_ZV_REF_TRIM_MS, v.coerceIn(0, ZV_REF_TRIM_MAX_MS))
+
+    /** 截断是否启用参考文本自动对齐（关掉则按比例估字数） */
+    private const val KEY_ZV_REF_TRIM_ASR = "zv_ref_trim_asr"
+    fun isZipVoiceRefTrimAsr(): Boolean = getBoolean(KEY_ZV_REF_TRIM_ASR, true)
+    fun setZipVoiceRefTrimAsr(on: Boolean) = putBoolean(KEY_ZV_REF_TRIM_ASR, on)
+
+    /**
+     * 音色相似度引导强度（CFG）。默认 1.5。
+     *
+     * 值越大越"贴参考音色"，但过大会让韵律变平、发音发紧；
+     * 值太小则音色飘、不像本人。sherpa-onnx 要求必须 > 0。
+     */
+    fun getZipVoiceGuidance(): Float = getFloat(KEY_ZV_GUIDANCE, 1.5f).coerceIn(0.1f, 4f)
+    fun setZipVoiceGuidance(v: Float) = putFloat(KEY_ZV_GUIDANCE, v.coerceIn(0.1f, 4f))
+
+    /**
+     * flow-matching 时间偏移。默认 0.5，必须 >= 0。
+     *
+     * 偏大 → 高频细节更多、更"亮"，但容易刺耳；
+     * 偏小 → 更闷更稳。取值区间 0.2~1.0 有意义。
+     */
+    fun getZipVoiceTShift(): Float = getFloat(KEY_ZV_TSHIFT, 0.5f).coerceIn(0f, 2f)
+    fun setZipVoiceTShift(v: Float) = putFloat(KEY_ZV_TSHIFT, v.coerceIn(0f, 2f))
+
+    /** 恢复推理参数出厂值 */
+    fun clearZipVoiceTuning() {
+        prefs()?.edit()
+            ?.remove(KEY_ZV_STEPS)
+            ?.remove(KEY_ZV_GUIDANCE)
+            ?.remove(KEY_ZV_TSHIFT)
+            ?.apply()
     }
 
     // ---------- 系统 TTS 参数（是否使用外部 App 传入的语速/音调） ----------
@@ -137,9 +245,13 @@ object AppPrefs {
 
     fun getInt(key: String, def: Int = 0): Int =
         prefs()?.getInt(key, def) ?: def
-
     fun putInt(key: String, value: Int) {
         prefs()?.edit()?.putInt(key, value)?.apply()
+    }
+    fun getFloat(key: String, def: Float = 0f): Float =
+        prefs()?.getFloat(key, def) ?: def
+    fun putFloat(key: String, value: Float) {
+        prefs()?.edit()?.putFloat(key, value)?.apply()
     }
 
     // ---------- 每个引擎页选中的发言人（切引擎/重启后恢复） ----------
@@ -590,6 +702,8 @@ object AppPrefs {
     private const val KEY_SFX_MAP = "sfx_map"          // 每行：标记名|文件路径
     private const val KEY_SFX_KEYWORDS = "sfx_keywords" // 每行：关键词|标记名
     private const val KEY_SFX_BLOCKED_WORDS = "sfx_blocked_words" // 反屏蔽词：每行一个词
+    private const val KEY_SFX_CATEGORY_LOCK_SEC = "sfx_category_lock_sec" // 同类音效冷却（秒）
+    private const val KEY_DIALOG_HEAVY_ENGINE_UNLOCKED = "dialog_heavy_engine_unlocked" // 对话功能使用重引擎的测速解锁
     private const val KEY_LOG_FULL = "log_full_enabled" // 完整日志（含全部 D 级调试细节），默认关
 
     /** 完整日志开关：开启后文件日志记录全部 D 级调试细节；关闭时只保留朗读日志所需条目 */
@@ -610,6 +724,63 @@ object AppPrefs {
 
     fun getSfxVolume(): Float = prefs()?.getFloat(KEY_SFX_VOLUME, 0.8f) ?: 0.8f
     fun setSfxVolume(v: Float) { prefs()?.edit()?.putFloat(KEY_SFX_VOLUME, v)?.apply() }
+
+    /**
+     * 同类音效冷却窗口（秒）。
+     *
+     * 同一类音效（门/雨/雷/脚步…）在该窗口内只响一次，避免一页里
+     * 「推开门」「门被踹开」「锁上门」连着响三次。
+     *
+     * ★ 默认 120 秒，可在设置页调整。0 = 关闭同类锁（每类可连续触发）。
+     */
+    fun getSfxCategoryLockSec(): Int {
+        val v = prefs()?.getInt(KEY_SFX_CATEGORY_LOCK_SEC, 120) ?: 120
+        return v.coerceIn(0, 3600)
+    }
+    fun setSfxCategoryLockSec(sec: Int) {
+        prefs()?.edit()?.putInt(KEY_SFX_CATEGORY_LOCK_SEC, sec.coerceIn(0, 3600))?.apply()
+    }
+
+    // ---------- 对话功能：重引擎拦截 ----------
+
+    /**
+     * 判为「重引擎」的引擎代码。
+     *
+     * 对话功能会给每个角色分配不同音色，一句正文可能拆成十几段、每段一次合成。
+     * 克隆（zipvoice）与 sherpa 单次合成耗时高（克隆 RTF 通常 >1，sherpa 更大），
+     * 一段长文要等几十秒，体验极差 —— 所以默认拦掉，要求先测速确认设备扛得住。
+     */
+    val DIALOG_HEAVY_ENGINES = setOf("zipvoice", "sherpa")
+
+    fun isHeavyEngine(code: String): Boolean = code in DIALOG_HEAVY_ENGINES
+
+    /**
+     * 对话功能是否已解锁「重引擎」。
+     *
+     * 解锁方式：在克隆页跑一次实时测速，RTF 达标后自动置 true。
+     * 未解锁时，[DIALOG_HEAVY_ENGINES] 里的引擎会被对话功能强制回退到普通引擎。
+     */
+    fun isDialogHeavyEngineUnlocked(): Boolean =
+        getBoolean(KEY_DIALOG_HEAVY_ENGINE_UNLOCKED, false)
+
+    fun setDialogHeavyEngineUnlocked(on: Boolean) =
+        putBoolean(KEY_DIALOG_HEAVY_ENGINE_UNLOCKED, on)
+
+    /** 解锁所需的 RTF 上限：实测耗时 / 音频时长 不超过它才算「够快」 */
+    const val DIALOG_HEAVY_ENGINE_RTF_LIMIT = 1.0f
+
+    /**
+     * 用一次测速结果判定并解锁。
+     *
+     * @param rtf 实测 RTF（合成耗时秒 / 音频秒数），<=0 视为无效
+     * @return true 表示本次判定通过并已解锁
+     */
+    fun tryUnlockDialogHeavyEngine(rtf: Float): Boolean {
+        if (rtf <= 0f || rtf.isNaN() || rtf.isInfinite()) return false
+        if (rtf > DIALOG_HEAVY_ENGINE_RTF_LIMIT) return false
+        setDialogHeavyEngineUnlocked(true)
+        return true
+    }
 
     /** 音效注册表：每行 "标记名|文件路径" */
     fun saveSfxMap(entries: List<Pair<String, String>>) {

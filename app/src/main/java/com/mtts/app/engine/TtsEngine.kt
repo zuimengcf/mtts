@@ -53,6 +53,18 @@ interface TtsEngine {
 
     /** 流式合成（可播放） */
     fun synthesizeStream(text: String, voice: String): Flow<AudioEvent>
+
+    /**
+     * 后台预热（可选实现）。
+     *
+     * 为什么需要：有些离线引擎首次合成要加载上百 MB 模型并做图优化，
+     * 第一句会比后续慢 2~3 倍（ZipVoice 实测首句多花 1.8 秒）。
+     * App 启动后在后台线程调一次，用户真正播报时就没有这笔开销了。
+     *
+     * 实现方必须在内部自己起线程或挂到 IO 调度器，**不能阻塞调用方**。
+     * 默认空实现：在线引擎不需要预热。
+     */
+    fun warmUpAsync() {}
 }
 
 /** 流式音频事件 */

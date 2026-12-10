@@ -1,6 +1,7 @@
 package com.mtts.app
 
 import android.app.Application
+import com.mtts.app.engine.CloneVoiceStore
 import com.mtts.app.engine.EngineRegistry
 import com.mtts.app.engine.VoicePackageManager
 import com.mtts.app.server.LocalHttpServer
@@ -35,6 +36,8 @@ class MttsApplication : Application() {
 
         // 初始化语音包资源管理器
         VoicePackageManager.init(this)
+        // ★ 注入 context：ZipVoiceEngine 合并内置英文词条时要读 assets/zipvoice/en_lexicon.txt
+        com.mtts.app.engine.ZipVoiceEngine.appCtx = applicationContext
         // 将 assets 内置语音包解压到 Android/data 私有目录（后台线程，避免阻塞主线程导致 ANR）
         Thread {
             VoicePackageManager.unpackAssets(this)
@@ -52,15 +55,55 @@ class MttsApplication : Application() {
         EngineRegistry.init()
         MttsLog.d("App", "engines registered: ${EngineRegistry.availableCodes()}")
 
+        // 离线大模型预热：ZipVoice 三个 onnx 合计约 180MB，加载 + 图优化要 1.8 秒。
+        // 不在启动时做的话，用户第一句播报会明显卡顿。放到后台线程，不阻塞冷启动。
+        // 用户可以关掉（低内存设备 / 嫌启动慢），关掉后首句会慢约 1.8 秒。
+        if (com.mtts.app.util.AppPrefs.isZipVoiceWarmupEnabled()) {
+            Thread {
+                try {
+                    EngineRegistry.all()
+                        .firstOrNull { it.code == "zipvoice" }
+                        ?.warmUpAsync()
+                } catch (t: Throwable) {
+                    MttsLog.w("App", "zipvoice warmup trigger failed: ${t.message}")
+                }
+            }.apply { name = "engine-warmup"; isDaemon = true }.start()
+        } else {
+            MttsLog.d("App", "zipvoice warmup disabled by user")
+        }
+
+        // 首次启动播种官方示例克隆音色（assets/clone_seed，约 1MB），
+        // 后台做不阻塞冷启动；失败静默忽略，不影响正常使用。
+        Thread {
+            try { CloneVoiceStore.seedBuiltinVoices(this) }
+            catch (t: Throwable) { MttsLog.w("App", "seed voices failed: ${t.message}") }
+        }.apply { name = "clone-seed"; isDaemon = true }.start()
         // 后台预热 jieba 分词器（对话功能角色识别用）：词典 ~2MB，首次加载慢。
         // 必须在非主线程做，否则用户点「自动识别角色」时首次加载会卡死主线程导致 ANR。
+        //
+        // ★★ 必须用后台优先级的独立线程，且延后启动。
+        //   实测这个预热要抢 8~18 秒 CPU，而 ZipVoice 合成正好吃满 6 个线程，
+        //   两者撞在一起时 RTF 会从 0.75 飙到 6.92（差近 10 倍），
+        //   听感就是「播放时合成跟不上、断断续续」。
+        //   给它 THREAD_PRIORITY_BACKGROUND（-10）并推迟到首次播放大概率已开始的时刻之后，
+        //   让它只在真正空闲的核上空转，绝不和 TTS 抢。
         Thread {
-            val t0 = System.currentTimeMillis()
-            com.mtts.app.util.JiebaNameExtractor.warmUp()
-            MttsLog.d("App", "jieba warmed up in ${System.currentTimeMillis() - t0}ms")
+            try {
+                // 延后 25 秒：避开冷启动后的首次试听/朗读窗口
+                Thread.sleep(25_000)
+                android.os.Process.setThreadPriority(
+                    android.os.Process.THREAD_PRIORITY_BACKGROUND
+                )
+                val t0 = System.currentTimeMillis()
+                com.mtts.app.util.JiebaNameExtractor.warmUp()
+                MttsLog.d("App", "jieba warmed up in ${System.currentTimeMillis() - t0}ms")
+            } catch (t: Throwable) {
+                MttsLog.w("App", "jieba warmup skipped: ${t.message}")
+            }
         }.apply {
             name = "jieba-warmup"
             isDaemon = true
+            priority = Thread.MIN_PRIORITY
         }.start()
 
         // ★ NER 人名识别模型：不预热（省 12.6MB 常驻内存），只绑定 context，

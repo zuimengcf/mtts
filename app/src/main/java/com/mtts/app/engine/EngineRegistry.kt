@@ -32,7 +32,8 @@ object EngineRegistry {
         "microsoft" to { OfflineMicrosoftEngine() },
         "sougou" to { OfflineSougouEngine() },
         "bdetts" to { OfflineBaiduEngine() },
-        "sherpa" to { SherpaOnnxEngine() }
+        "sherpa" to { SherpaOnnxEngine() },
+        "zipvoice" to { ZipVoiceEngineImpl() }
     )
 
     /** 注册一个引擎（同名覆盖） */
@@ -80,6 +81,23 @@ object EngineRegistry {
         // 外部引擎：按 voice/ 顶层子目录 + 工厂匹配动态增删
         for ((code, create) in factory) {
             if (code == "microsoft") continue   // 内置已在上面处理
+
+            // zipvoice 不走 voice/<code> 目录约定：它的模型在 zipvoice/models，
+            // 音色在 zipvoice/voices，由 ZipVoiceEngine.availableModels() 自行判定。
+            if (code == "zipvoice") {
+                if (ZipVoiceEngine.defaultModel() != null) {
+                    if (!engines.containsKey(code)) {
+                        engines[code] = create()
+                        MttsLog.d("EngineReg", "zipvoice engine registered (模型就位)")
+                    }
+                } else {
+                    if (engines.remove(code) != null) {
+                        MttsLog.d("EngineReg", "zipvoice engine removed (无可用模型)")
+                    }
+                }
+                continue
+            }
+
             val dir = File(root, code)
             if (dir.isDirectory) {
                 if (!engines.containsKey(code)) {

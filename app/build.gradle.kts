@@ -76,6 +76,13 @@ android {
             // 搜狗离线 SDK 需要从磁盘读取真实 .so 文件路径（frontModel/service_url），
             // 必须让 native 库解压到 nativeLibraryDir，而非经 APK 压缩（ZIP）直接加载。
             useLegacyPackaging = true
+            // ★ sherpa-static.aar 的 x86/x86_64 分支仍带独立 libonnxruntime.so，
+            //   与 onnxruntime-android:1.30.0 同名冲突（arm64-v8a 分支已静态链接，无冲突）。
+            //   本项目 abiFilters 仅 arm64-v8a，不产出 x86，故直接取先出现者即可通过合并。
+            pickFirsts += listOf(
+                "lib/x86/libonnxruntime.so",
+                "lib/x86_64/libonnxruntime.so",
+            )
         }
     }
 }
@@ -92,6 +99,11 @@ dependencies {
     //   + libonnxruntime.so + libonnxruntime4j_jni.so
     //   ⚠️ 其 libonnxruntime.so 与现 jniLibs 内 sherpa 自带同名：jniLibs 已删除 sherpa 版，由本 AAR 提供唯一 1.30
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.30.0")
+    // ★★ sherpa-onnx（静态链接 ONNX Runtime 版）
+    //   用途：ZipVoice 零样本音色克隆 + 中文 ASR 参考文本转录
+    //   为何选 static-link 版：arm64-v8a 的 libsherpa-onnx-jni.so 内部静态链接了 ORT，
+    //   不额外提供 libonnxruntime.so，可避免与上面 onnxruntime-android:1.30.0 的同名 so 冲突。
+    implementation(files("libs/sherpa-static.aar"))
 
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-compose:1.9.3")
@@ -115,6 +127,8 @@ dependencies {
 
     // YAML 解析（语音包 config.yaml / engines.yaml，MultiTTS SnakeYAML !!.xxx 标签格式）
     implementation("org.yaml:snakeyaml:2.2")
+    // ★ commons-compress 运行时依赖（BZip2/TAR 解包需要；commons-io 是它的传递依赖，缺失会 NoClassDefFoundError）
+    implementation("commons-io:commons-io:2.16.1")
 
     // 微软嵌入式语音 SDK —— 提供完整 Java API + core.so + java.bindings.so
     // 嵌入式离线合成扩展库（embedded.tts/onnxruntime 等）官方 AAR 不含，由内置 jniLibs 补齐

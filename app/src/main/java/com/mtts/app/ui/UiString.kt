@@ -45,6 +45,7 @@ fun Context.settingsTitle(item: SettingsItem): String = when (item) {
     SettingsItem.ABOUT -> getString(R.string.set_about)
     SettingsItem.ENGINES -> getString(R.string.set_engines)
     SettingsItem.VOICE_PACKS -> getString(R.string.set_voice_packs)
+    SettingsItem.CLONE_VOICE -> "克隆音色"
     SettingsItem.TEST_TEXT -> getString(R.string.set_test_text)
     SettingsItem.LOGS -> getString(R.string.set_logs)
     SettingsItem.HTTP_SERVER -> getString(R.string.set_http_server)
@@ -60,6 +61,7 @@ fun Context.settingsDesc(item: SettingsItem): String = when (item) {
     SettingsItem.ABOUT -> getString(R.string.set_about_desc)
     SettingsItem.ENGINES -> getString(R.string.set_engines_desc)
     SettingsItem.VOICE_PACKS -> getString(R.string.set_voice_packs_desc)
+    SettingsItem.CLONE_VOICE -> "导入音频自动识别文本，零样本克隆任意音色"
     SettingsItem.TEST_TEXT -> getString(R.string.set_test_text_desc)
     SettingsItem.LOGS -> getString(R.string.set_logs_desc)
     SettingsItem.HTTP_SERVER -> getString(R.string.set_http_server_desc)

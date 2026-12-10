@@ -31,7 +31,9 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.TextFields
@@ -130,6 +132,8 @@ private fun SettingsDetailScreen(vm: MainViewModel, item: SettingsItem) {
     // 标题：进入预处理二级页时显示对应子页名称，否则显示设置项名
     val topTitle = if (item == SettingsItem.PREPROCESS && subPage != null) subPage.label
                    else ctx.settingsTitle(item)
+    // ★ 独立 ASR 入口（克隆页右上角）：选音频 → 转写 → 复制文本
+    var showAsrDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -160,6 +164,12 @@ private fun SettingsDetailScreen(vm: MainViewModel, item: SettingsItem) {
                             IconButton(onClick = { showAddDialog = true }) {
                                 Icon(Icons.Default.Add, "添加规则", tint = MaterialTheme.colorScheme.onSurface)
                             }
+                        }
+                    }
+                    // ★ 克隆页：右上角独立 ASR 入口 —— 选任意音频转文字
+                    if (item == SettingsItem.CLONE_VOICE) {
+                        IconButton(onClick = { showAsrDialog = true }) {
+                            Icon(Icons.Default.RecordVoiceOver, "语音转文字", tint = MaterialTheme.colorScheme.onSurface)
                         }
                     }
                 }
@@ -208,9 +218,129 @@ SettingsItem.PREPROCESS -> {
                     }
                 }
                 SettingsItem.MODEL_DOWNLOAD -> SherpaModelDownloadContent(vm)
+                SettingsItem.CLONE_VOICE -> CloneVoiceContent(vm)
             }
         }
     }
+
+    // ★ 独立 ASR 对话框（克隆页右上角入口）
+    if (showAsrDialog) {
+        AsrDialog(onDismiss = { showAsrDialog = false })
+    }
+}
+
+/**
+ * 独立 ASR（语音转文字）对话框。
+ *
+ * 用途：随便选一段音频（wav/mp3/m4a/flac…），立刻转写文字——
+ * 不新建音色、不落任何东西，就是纯转写 + 复制。
+ * 与克隆流程共享 [AsrEngine] 与解码器（24kHz PCM），保证结果一致。
+ */
+@Composable
+internal fun AsrDialog(onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("选择音频文件开始转写") }
+    var copied by remember { mutableStateOf(false) }
+    val clipboard = remember { ctx.getSystemService(android.content.ClipboardManager::class.java) }
+
+    // 模型就位提示
+    val asrReady = remember { com.mtts.app.engine.AsrEngine.isReady() }
+
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri: android.net.Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            busy = true
+            copied = false
+            status = "解码音频…"
+            try {
+                val pcm = withContext(Dispatchers.IO) { decodeTo24k(ctx, uri) }
+                if (pcm == null) {
+                    status = "❌ 解码失败（格式不支持？）"
+                    return@launch
+                }
+                val sec = pcm.size / 2 / 24000f
+                status = "已解码 %.1f 秒，转写中…".format(sec)
+                val text = withContext(Dispatchers.IO) {
+                    com.mtts.app.engine.AsrEngine.transcribe(pcm, 24000)
+                }
+                if (text.isNullOrBlank()) {
+                    status = "⚠️ 未识别出文本（纯音乐或音量过小）"
+                    result = ""
+                } else {
+                    result = text
+                    status = "✅ 转写完成（%.1f 秒音频）".format(sec)
+                }
+            } catch (t: Throwable) {
+                status = "❌ ${t.message}"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("语音转文字") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!asrReady) {
+                    Text(
+                        "⚠️ ASR 模型未就位，无法转写。请先在设置里下载或放置 ASR 模型。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                Text(
+                    "选择任意音频文件，转写结果直接可复制。不新建音色、不保存任何内容。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+                if (result.isNotBlank()) {
+                    Text(
+                        result,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
+                if (status.isNotBlank()) {
+                    Text(
+                        status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Row {
+                if (result.isNotBlank()) {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            clipboard?.setPrimaryClip(
+                                android.content.ClipData.newPlainText("asr", result)
+                            )
+                            copied = true
+                        }
+                    ) { Text(if (copied) "✅ 已复制" else "复制文本") }
+                }
+                androidx.compose.material3.TextButton(
+                    enabled = !busy,
+                    onClick = { picker.launch(arrayOf("audio/*")) }
+                ) { Text(if (busy) "处理中…" else "选择音频") }
+            }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(
+                enabled = !busy,
+                onClick = onDismiss
+            ) { Text("关闭") }
+        }
+    )
 }
 
 /** 关于 */
@@ -533,7 +663,11 @@ private fun VoicePacksContent(vm: MainViewModel) {
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+    ) {
         AppSectionTitle(ctx.getString(R.string.voice_packs_title))
         Spacer(Modifier.padding(8.dp))
 
@@ -1225,6 +1359,7 @@ private fun settingsItemIcon(item: SettingsItem): ImageVector = when (item) {
     SettingsItem.ABOUT -> Icons.Default.Info
     SettingsItem.ENGINES -> Icons.Default.Build
     SettingsItem.VOICE_PACKS -> Icons.Default.List
+    SettingsItem.CLONE_VOICE -> Icons.Default.RecordVoiceOver
     SettingsItem.TEST_TEXT -> Icons.Default.TextFields
     SettingsItem.LOGS -> Icons.Default.List
     SettingsItem.HTTP_SERVER -> Icons.Default.Language
@@ -1368,7 +1503,9 @@ private fun SherpaModelDownloadContent(vm: MainViewModel) {
             color = MaterialTheme.colorScheme.secondary
         )
 
-        com.mtts.app.engine.SherpaModelDownload.models.forEach { model ->
+        com.mtts.app.engine.SherpaModelDownload.models
+            .filter { it.family != "zipvoice" }   // zipvoice 家族的下载入口在克隆页
+            .forEach { model ->
             val isInstalled = installed[model.id] == true
             val prog = progress[model.id]
             Card(
@@ -1461,6 +1598,8 @@ private fun SoundFxContent(vm: MainViewModel) {
     var bgmVolume by remember { mutableStateOf(com.mtts.app.util.AppPrefs.getBgmVolume()) }
     var sfxEnabled by remember { mutableStateOf(com.mtts.app.util.AppPrefs.isSfxEnabled()) }
     var sfxVolume by remember { mutableStateOf(com.mtts.app.util.AppPrefs.getSfxVolume()) }
+    // ★ 同类音效冷却窗口（秒）：0 = 关闭
+    var sfxCategoryLockSec by remember { mutableStateOf(com.mtts.app.util.AppPrefs.getSfxCategoryLockSec()) }
     var sfxEntries by remember { mutableStateOf(com.mtts.app.util.AppPrefs.loadSfxMap()) }
     var kwEntries by remember { mutableStateOf(com.mtts.app.util.AppPrefs.loadSfxKeywords()) }
 
@@ -1691,6 +1830,23 @@ private fun SoundFxContent(vm: MainViewModel) {
                         com.mtts.app.util.SoundEffectManager.sfxVolume = it
                     },
                     valueRange = 0f..1f
+                )
+                // ★ 同类音效冷却：同一类音效（门/雨/雷/脚步…）在窗口内只响一次
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    if (sfxCategoryLockSec <= 0) "同类音效冷却：关闭（同类可连续触发）"
+                    else "同类音效冷却：${sfxCategoryLockSec}s（同类的「门开」「门关」只响一次）",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                androidx.compose.material3.Slider(
+                    value = sfxCategoryLockSec.toFloat(),
+                    onValueChange = { v ->
+                        val sec = v.toInt()
+                        sfxCategoryLockSec = sec
+                        com.mtts.app.util.AppPrefs.setSfxCategoryLockSec(sec)
+                    },
+                    valueRange = 0f..600f,
+                    steps = 0
                 )
             }
         }

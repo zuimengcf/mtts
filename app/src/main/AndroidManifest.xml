@@ -22,6 +22,7 @@
         android:label="mtts"
         android:icon="@mipmap/ic_launcher"
         android:supportsRtl="true"
+        android:largeHeap="true"
         android:theme="@style/Theme.Mtts"
         android:usesCleartextTraffic="true">
         <activity
@@ -37,6 +38,16 @@
         <!-- 系统 TTS 调用链路诊断入口（仅调试用）：以标准 App 方式调用系统 TextToSpeech -->
         <activity
             android:name="com.mtts.app.ui.TtsProbeActivity"
+            android:exported="true" />
+
+        <!-- ZipVoice 零样本克隆真机验证页（临时调试入口） -->
+        <activity
+            android:name="com.mtts.app.ui.ZipVoiceTestActivity"
+            android:exported="true" />
+
+        <!-- 克隆音色管理页（临时入口） -->
+        <activity
+            android:name="com.mtts.app.ui.CloneVoiceActivity"
             android:exported="true" />
 
         <activity

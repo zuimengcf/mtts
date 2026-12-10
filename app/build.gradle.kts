@@ -14,8 +14,8 @@ android {
         applicationId = "com.mtts.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         // ★ 打包优化：只打 arm64-v8a（设备为 arm64），显著减小 APK 体积
         ndk {

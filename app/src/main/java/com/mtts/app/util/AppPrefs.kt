@@ -642,6 +642,8 @@ object AppPrefs {
     private const val DEFAULT_HTTP_PORT = 8080
     private const val KEY_HTTP_TOKEN = "http_gateway_token"
     private const val LEGACY_HTTP_TOKEN = "mttsdev123"
+    /** 令牌统一前缀，便于在日志/抓包里一眼认出是本应用的网关令牌 */
+    private const val HTTP_TOKEN_PREFIX = "mtts-"
 
     /** HTTP 网关默认关闭；保留用户已显式保存的开关设置。 */
     fun isHttpEnabled(): Boolean = getBoolean(KEY_HTTP_ENABLED, false)
@@ -651,12 +653,24 @@ object AppPrefs {
     fun httpPort(): Int = getInt(KEY_HTTP_PORT, DEFAULT_HTTP_PORT).coerceIn(1024, 65535)
     fun setHttpPort(port: Int) = putInt(KEY_HTTP_PORT, port.coerceIn(1024, 65535))
 
-    /** 首次使用或遇到旧默认令牌时，生成并保存安装实例独有的随机令牌。 */
+    /**
+     * 首次使用或遇到旧默认令牌时，生成并保存安装实例独有的随机令牌。
+     *
+     * 历史数据迁移：早期版本生成的是不带前缀的 64 位 hex，读到时就地补上 [HTTP_TOKEN_PREFIX]
+     * 并写回，这样老用户只需在调用处加个前缀，不必重新抄一遍新令牌。
+     */
     @Synchronized
     fun httpToken(): String {
         val p = checkNotNull(prefs()) { "HTTP token storage is unavailable" }
         val saved = p.getString(KEY_HTTP_TOKEN, "").orEmpty().trim()
-        if (saved.isNotEmpty() && saved != LEGACY_HTTP_TOKEN) return saved
+        if (saved.isNotEmpty() && saved != LEGACY_HTTP_TOKEN) {
+            if (saved.startsWith(HTTP_TOKEN_PREFIX)) return saved
+            val migrated = normalizeHttpToken(saved)
+            check(p.edit().putString(KEY_HTTP_TOKEN, migrated).commit()) {
+                "Failed to persist HTTP token"
+            }
+            return migrated
+        }
         val generated = newHttpToken()
         check(p.edit().putString(KEY_HTTP_TOKEN, generated).commit()) {
             "Failed to persist HTTP token"
@@ -664,21 +678,27 @@ object AppPrefs {
         return generated
     }
 
-    /** 清空令牌或重新填写旧默认值时，改为生成新的随机令牌。 */
+    /** 清空令牌或重新填写旧默认值时，改为生成新的随机令牌；自定义令牌一律补上 [HTTP_TOKEN_PREFIX]。 */
     @Synchronized
     fun setHttpToken(token: String) {
         val p = checkNotNull(prefs()) { "HTTP token storage is unavailable" }
-        val trimmed = token.trim()
-        val value = if (trimmed.isEmpty() || trimmed == LEGACY_HTTP_TOKEN) newHttpToken() else trimmed
+        val value = normalizeHttpToken(token)
         check(p.edit().putString(KEY_HTTP_TOKEN, value).commit()) {
             "Failed to persist HTTP token"
         }
     }
 
+    /** 空值或旧固定值 → 重新生成；缺前缀 → 补前缀；已带前缀 → 原样保留。 */
+    private fun normalizeHttpToken(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed == LEGACY_HTTP_TOKEN) return newHttpToken()
+        return if (trimmed.startsWith(HTTP_TOKEN_PREFIX)) trimmed else HTTP_TOKEN_PREFIX + trimmed
+    }
+
     private fun newHttpToken(): String {
         val bytes = ByteArray(32)
         java.security.SecureRandom().nextBytes(bytes)
-        return bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        return HTTP_TOKEN_PREFIX + bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
     /** 任意 HTTP 开关或端口被改后是否需要重启 HTTP 服务 */

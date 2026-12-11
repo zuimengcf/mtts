@@ -111,30 +111,65 @@ object LocalHttpServer {
             val requestLine = reader.readLine() ?: return
             val parts = requestLine.split(" ")
             if (parts.size < 2) return
-            val method = parts[0]
-            val target = parts[1]
-            if (method != "GET") { sendJson(socket, 405, mapOf("error" to "仅支持 GET")); return }
+            val method = parts[0].uppercase()
+            var target = parts[1]
+            // 走 HTTP 代理时请求行会是绝对 URI（GET http://host:port/path），这里剥掉协议与主机
+            if (target.startsWith("http://", true) || target.startsWith("https://", true)) {
+                val schemeEnd = target.indexOf("://") + 3
+                val slash = target.indexOf('/', schemeEnd)
+                target = if (slash >= 0) target.substring(slash) else "/"
+            }
 
             // 解析 path 和 query
             val qIdx = target.indexOf('?')
-            val path = if (qIdx >= 0) target.substring(0, qIdx) else target
+            var path = if (qIdx >= 0) target.substring(0, qIdx) else target
             val query = if (qIdx >= 0) target.substring(qIdx + 1) else ""
             val params = parseQuery(query)
+            // 容忍末尾多余斜杠：/api/v1/voices/ 与 /api/v1/voices 等价
+            if (path.length > 1 && path.endsWith("/")) path = path.trimEnd('/')
 
-            // 认证（health 除外）
+            // 读请求头：header 名不区分大小写（HTTP/2 与多数客户端会小写化），
+            // 同时接受 X-Auth-Token 和 Authorization: Bearer <token> 两种写法。
             var tokenOk = false
+            var bearer = ""
             while (true) {
                 val line = reader.readLine() ?: break
                 if (line.isEmpty()) break
-                if (line.startsWith("X-Auth-Token:")) {
-                    tokenOk = line.substringAfter(':').trim() == token
+                val sep = line.indexOf(':')
+                if (sep <= 0) continue
+                val hName = line.substring(0, sep).trim().lowercase()
+                val hVal = line.substring(sep + 1).trim()
+                when (hName) {
+                    "x-auth-token" -> if (hVal == token) tokenOk = true
+                    "authorization" -> bearer = hVal
                 }
             }
-            if (path != "/health" && !tokenOk) { sendJson(socket, 401, mapOf("error" to "未授权")); return }
+            if (!tokenOk) {
+                val b = bearer.removePrefix("Bearer ").removePrefix("bearer ").trim()
+                if (b.isNotEmpty() && b == token) tokenOk = true
+            }
+
+            // CORS 预检：不校验令牌，直接放行，否则浏览器端一律被拦
+            if (method == "OPTIONS") { sendNoContent(socket); return }
+
+            if (method != "GET") { sendJson(socket, 405, mapOf("error" to "仅支持 GET")); return }
+            if (path != "/health" && !tokenOk) {
+                sendJson(socket, 401, mapOf(
+                    "error" to "未授权：缺少或错误的令牌",
+                    "hint" to "请求头填 X-Auth-Token: <令牌>，或 Authorization: Bearer <令牌>；令牌见 App 设置 → HTTP 网关"
+                ))
+                return
+            }
 
             when {
                 path == "/health" ->
-                    sendJson(socket, 200, mapOf("ok" to true, "secure" to false))
+                    sendJson(socket, 200, mapOf(
+                        "ok" to true,
+                        "port" to actualPort,
+                        "version" to 1,
+                        "auth" to "X-Auth-Token",
+                        "engines" to EngineRegistry.all().map { it.code }
+                    ))
 
                 path == "/api/v1/status" ->
                     sendJson(socket, 200, apiStatus())
@@ -143,8 +178,10 @@ object LocalHttpServer {
                     sendJson(socket, 200, apiEngines())
 
                 path == "/api/v1/voices" -> {
-                    val engine = params["engine"] ?: ""
-                    sendJson(socket, 200, apiVoices(engine))
+                    val engine = (params["engine"] ?: params["code"] ?: "").trim()
+                    // 不传 engine 就汇总全部引擎，避免外部客户端猜不到 code 时“拿不到音色”
+                    if (engine.isEmpty()) sendJson(socket, 200, apiAllVoices())
+                    else sendJson(socket, 200, apiVoices(engine))
                 }
 
                 path == "/api/v1/synthesize" -> {
@@ -202,7 +239,15 @@ object LocalHttpServer {
         try {
             val audio = runBlocking {
                 val voices = eng.listVoices()
-                val v = voice.ifBlank { voices.firstOrNull()?.shortName.orEmpty() }
+                // voice 参数容错：优先 shortName（clone::cv_xxx），其次按显示名、
+                // 再其次按 shortName 的 “::” 尾段匹配，避免用户填展示名时 500。
+                val v = when {
+                    voice.isBlank() -> voices.firstOrNull()?.shortName.orEmpty()
+                    voices.any { it.shortName == voice } -> voice
+                    else -> voices.firstOrNull { it.name == voice }?.shortName
+                        ?: voices.firstOrNull { it.shortName.substringAfter("::", "") == voice }?.shortName
+                        ?: voice
+                }
                 // ★ 剥离停顿/音量/音调标记，避免标记被引擎当普通文字朗读（与 TtsService 一致）
                 val clean = com.mtts.app.util.TextPreprocessor.stripAllMarkers(text)
                 val pcm = eng.synthesize(clean, v, speed, volume, pitch)
@@ -215,6 +260,9 @@ object LocalHttpServer {
                 "Content-Type: audio/wav\r\n" +
                 "Content-Length: ${wav.size}\r\n" +
                 "Cache-Control: no-store\r\n" +
+                "Access-Control-Allow-Origin: *\r\n" +
+                "Access-Control-Allow-Headers: X-Auth-Token, Authorization, Content-Type\r\n" +
+                "Access-Control-Allow-Methods: GET, OPTIONS\r\n" +
                 "Connection: close\r\n\r\n").toByteArray(StandardCharsets.UTF_8)
             val out: OutputStream = socket.getOutputStream()
             out.write(header)
@@ -393,12 +441,48 @@ object LocalHttpServer {
                   "category" to it.category.name)
         })
 
+    private fun voiceItems(eng: TtsEngine): List<Map<String, Any>> =
+        runBlocking { runCatching { eng.listVoices() }.getOrDefault(emptyList()) }.map {
+            mapOf("shortName" to it.shortName, "name" to it.name, "locale" to it.locale)
+        }
+
     private fun apiVoices(engine: String): Map<String, Any> {
-        val eng = EngineRegistry.get(engine)
-        if (eng == null) return mapOf("error" to "引擎 $engine 不存在")
-        val voices = runBlocking { eng.listVoices() }
-        return mapOf("engine" to engine, "kind" to eng.category.name, "voices" to
-            voices.map { mapOf("shortName" to it.shortName, "name" to it.name, "locale" to it.locale) })
+        // 引擎 code 不区分大小写，ZipVoice / zipvoice 都能命中
+        val code = engine.trim().lowercase()
+        val eng = EngineRegistry.get(code)
+        if (eng == null) return mapOf(
+            "error" to "引擎 $engine 不存在",
+            "available" to EngineRegistry.all().map { it.code }
+        )
+        val voices = voiceItems(eng)
+        val out = LinkedHashMap<String, Any>()
+        out["engine"] = code
+        out["kind"] = eng.category.name
+        out["count"] = voices.size
+        out["voices"] = voices
+        if (voices.isEmpty()) {
+            out["hint"] = if (code == "sherpa")
+                "voice/$code 下没有含 .onnx 的模型目录，先到 设置 → Sherpa 模型下载 装一个"
+            else
+                "引擎 $code 当前没有可用音色"
+        }
+        return out
+    }
+
+    /** 不传 engine 时的汇总视图：一次拿到所有引擎的音色，客户端不用先猜 code */
+    private fun apiAllVoices(): Map<String, Any> {
+        val per = LinkedHashMap<String, Any>()
+        var total = 0
+        for (eng in EngineRegistry.all()) {
+            val items = voiceItems(eng)
+            total += items.size
+            per[eng.code] = mapOf(
+                "name" to eng.name,
+                "count" to items.size,
+                "voices" to items
+            )
+        }
+        return mapOf("total" to total, "engines" to per)
     }
 
     private fun parseQuery(query: String): Map<String, String> {
@@ -411,6 +495,20 @@ object LocalHttpServer {
         return map
     }
 
+    /** CORS 预检响应：无 body，只回跨域许可头 */
+    private fun sendNoContent(socket: Socket) {
+        val header = ("HTTP/1.1 204 No Content\r\n" +
+            "Access-Control-Allow-Origin: *\r\n" +
+            "Access-Control-Allow-Methods: GET, OPTIONS\r\n" +
+            "Access-Control-Allow-Headers: X-Auth-Token, Authorization, Content-Type\r\n" +
+            "Access-Control-Max-Age: 600\r\n" +
+            "Content-Length: 0\r\n" +
+            "Connection: close\r\n\r\n").toByteArray(StandardCharsets.UTF_8)
+        val out: OutputStream = socket.getOutputStream()
+        out.write(header)
+        out.flush()
+    }
+
     private fun sendJson(socket: Socket, code: Int, obj: Any) {
         val body = com.google.gson.Gson().toJson(obj).toByteArray(StandardCharsets.UTF_8)
         val reason = when (code) {
@@ -421,6 +519,9 @@ object LocalHttpServer {
         val header = ("HTTP/1.1 $code $reason\r\n" +
             "Content-Type: application/json; charset=utf-8\r\n" +
             "Content-Length: ${body.size}\r\n" +
+            "Access-Control-Allow-Origin: *\r\n" +
+            "Access-Control-Allow-Headers: X-Auth-Token, Authorization, Content-Type\r\n" +
+            "Access-Control-Allow-Methods: GET, OPTIONS\r\n" +
             "Connection: close\r\n\r\n").toByteArray(StandardCharsets.UTF_8)
         val out: OutputStream = socket.getOutputStream()
         out.write(header)

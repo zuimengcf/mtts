@@ -35,7 +35,9 @@ object EngineRegistry {
         "sherpa" to { SherpaOnnxEngine() },
         "zipvoice" to { ZipVoiceEngineImpl() },
         // ★ zv-fix99：mili-tts 离线神经语音（voice/mili 下有 gguf 即注册）
-        "mili" to { MiliEngine() }
+        "mili" to { MiliEngine() },
+        // ★ anytts-zh 超轻量中文神经语音（m_q4 权重已编进 libanytts_jni.so，常驻）
+        "anytts" to { AnyttsEngine() }
     )
 
     /** 注册一个引擎（同名覆盖） */
@@ -96,6 +98,19 @@ object EngineRegistry {
                     if (engines.remove(code) != null) {
                         MttsLog.d("EngineReg", "zipvoice engine removed (无可用模型)")
                     }
+                }
+                continue
+            }
+
+            // anytts 权重编进 libanytts_jni.so，不依赖 voice/<code> 目录；.so 加载成功才注册
+            if (code == "anytts") {
+                if (AnyttsNative.ensureLoaded()) {
+                    if (!engines.containsKey(code)) {
+                        engines[code] = create()
+                        MttsLog.d("EngineReg", "anytts engine registered (内置 .so)")
+                    }
+                } else if (engines.remove(code) != null) {
+                    MttsLog.d("EngineReg", "anytts engine removed (libanytts_jni.so 不可用)")
                 }
                 continue
             }

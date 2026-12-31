@@ -264,6 +264,8 @@ class TtsService : TextToSpeechService() {
             "microsoft" -> 24000
             // ★ zv-fix99：mili-tts 模型固定输出 24kHz 单声道 PCM16
             "mili" -> 24000
+            // ★ anytts-zh 固定输出 24kHz 单声道 PCM16
+            "anytts" -> 24000
             else -> runCatching {
                 com.mtts.app.util.TtsVoicesCache.get(engine).firstOrNull()?.sampleRate
                     .takeIf { it != null && it > 0 } ?: 24000

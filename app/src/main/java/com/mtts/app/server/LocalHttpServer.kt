@@ -349,6 +349,7 @@ object LocalHttpServer {
             "sougou" -> 16000
             "microsoft", "sherpa" -> OUTPUT_SAMPLE_RATE
             "mili" -> OUTPUT_SAMPLE_RATE   // ★ zv-fix99：mili 固定 24kHz
+            "anytts" -> OUTPUT_SAMPLE_RATE // ★ anytts 固定 24kHz
             "bdetts" -> selectedRate ?: 16000
             else -> selectedRate ?: voices.firstOrNull()?.sampleRate?.takeIf { it > 0 } ?: OUTPUT_SAMPLE_RATE
         }

@@ -74,7 +74,7 @@ curl "http://192.168.1.188:8080/health"
   "port": 8080,
   "version": 1,
   "auth": "X-Auth-Token",
-  "engines": ["microsoft", "sougou", "bdetts", "sherpa", "zipvoice", "mili"]
+  "engines": ["microsoft", "sougou", "bdetts", "sherpa", "zipvoice", "mili", "anytts"]
 }
 ```
 
@@ -101,7 +101,8 @@ curl "http://192.168.1.188:8080/api/v1/engines" -H "X-Auth-Token: $T"
     {"code": "bdetts",    "name": "百度TTS",    "status": "已就绪", "category": "OFFLINE"},
     {"code": "sherpa",    "name": "Sherpa离线", "status": "已就绪", "category": "OFFLINE"},
     {"code": "zipvoice",  "name": "ZipVoice克隆", "status": "已就绪", "category": "OFFLINE"},
-    {"code": "mili",      "name": "mili 离线神经语音", "status": "已就绪", "category": "OFFLINE"}
+    {"code": "mili",      "name": "mili 离线神经语音", "status": "已就绪", "category": "OFFLINE"},
+    {"code": "anytts",    "name": "anytts 超轻量神经语音", "status": "已就绪", "category": "OFFLINE"}
   ]
 }
 ```
@@ -129,7 +130,8 @@ curl "http://192.168.1.188:8080/api/v1/voices" -H "X-Auth-Token: $T"
     "bdetts":    {"name": "百度TTS",    "count": 33, "voices": [ ... ]},
     "sherpa":    {"name": "Sherpa离线", "count": 0,  "voices": []},
     "zipvoice":  {"name": "ZipVoice克隆","count": 8, "voices": [ ... ]},
-    "mili":      {"name": "mili 离线神经语音","count": 3, "voices": [ ... ]}
+    "mili":      {"name": "mili 离线神经语音","count": 3, "voices": [ ... ]},
+    "anytts":    {"name": "anytts 超轻量神经语音","count": 1, "voices": [ ... ]}
   }
 }
 ```
@@ -173,7 +175,7 @@ curl "http://192.168.1.188:8080/api/v1/voices?engine=zipvoice" -H "X-Auth-Token:
 **引擎不存在**时返回：
 
 ```json
-{"error": "引擎 foo 不存在", "available": ["microsoft", "sougou", "bdetts", "sherpa", "zipvoice", "mili"]}
+{"error": "引擎 foo 不存在", "available": ["microsoft", "sougou", "bdetts", "sherpa", "zipvoice", "mili", "anytts"]}
 ```
 
 **音色为空**时额外带 `hint` 说明原因：

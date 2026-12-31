@@ -155,6 +155,22 @@ class MttsApplication : Application() {
             isDaemon = true
         }.start()
 
+        // ★ anytts-zh：kt_init() 解包权重约 200ms，启动时后台做掉，第一句不卡
+        Thread {
+            try {
+                val eng = EngineRegistry.get("anytts")
+                if (eng != null && eng.status == com.mtts.app.engine.EngineStatus.READY) {
+                    eng.warmUpAsync()
+                    MttsLog.d("App", "anytts warmup triggered")
+                }
+            } catch (t: Throwable) {
+                MttsLog.w("App", "anytts warmup failed: ${t.message}")
+            }
+        }.apply {
+            name = "anytts-warmup"
+            isDaemon = true
+        }.start()
+
         // 启动本地 HTTP 调试网关（调用本地引擎）
         // 端口由设置里的 http_port 控制（默认 8080）；若被占用会自动回退。注意 PC 侧 debug_server 占用 8000，切勿与它冲突。
         // 受设置里的 HTTP 开关控制：关闭则不启动网关。

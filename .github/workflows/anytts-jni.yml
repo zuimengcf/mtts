@@ -1,11 +1,6 @@
 name: Build anytts-jni (Android arm64)
 
 on:
-  push:
-    paths:
-      - "anytts-jni/**"
-      - ".github/workflows/anytts-jni.yml"
-      - "app/src/main/java/com/mtts/app/engine/Anytts*.kt"
   workflow_dispatch:
 
 permissions:

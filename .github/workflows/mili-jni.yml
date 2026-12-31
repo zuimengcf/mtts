@@ -1,12 +1,6 @@
 name: Build mili-jni (Android arm64)
 
 on:
-  push:
-    paths:
-      - "mili-jni/**"
-      - ".github/workflows/mili-jni.yml"
-      - "app/src/main/java/com/mtts/app/engine/Mili*.kt"
-      - "app/src/main/java/com/mtts/app/engine/SherpaModelDownload.kt"
   workflow_dispatch:
 
 permissions:

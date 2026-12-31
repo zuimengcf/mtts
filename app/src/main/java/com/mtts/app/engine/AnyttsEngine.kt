@@ -99,9 +99,14 @@ class AnyttsEngine : TtsEngine {
         /** 固定种子 → 同一句文本输出可复现（与 upstream CLI 的 SEED 一致）。 */
         private const val SEED = 0x5EED1234
 
-        /** 英文字母 → 中文音近字（与 sherpa Piper 用的同一套国内通用读法）。 */
+        /**
+         * 英文字母 → 中文音近字（按英文字母名称的国内通用读法）。
+         *
+         * 注意：不能用「一」（一在四声前会变调成二声，字母连读时音调会飘），改用同音的「伊」；
+         * 这里所有字都避开 anytts G2P 的变调触发字（一 / 不 / 三声连读）。
+         */
         private val LETTER_TO_CN: Map<Char, String> = mapOf(
-            'a' to "诶", 'b' to "比", 'c' to "西", 'd' to "迪", 'e' to "一", 'f' to "艾弗",
+            'a' to "诶", 'b' to "比", 'c' to "西", 'd' to "迪", 'e' to "伊", 'f' to "艾弗",
             'g' to "吉", 'h' to "艾尺", 'i' to "爱", 'j' to "杰", 'k' to "开", 'l' to "艾勒",
             'm' to "艾姆", 'n' to "恩", 'o' to "欧", 'p' to "皮", 'q' to "丘", 'r' to "阿尔",
             's' to "艾斯", 't' to "提", 'u' to "优", 'v' to "维", 'w' to "达不溜", 'x' to "艾克斯",

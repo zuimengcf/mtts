@@ -349,6 +349,11 @@ internal fun AsrDialog(onDismiss: () -> Unit) {
 @Composable
 private fun AboutContent() {
     val ctx = LocalContext.current
+    val version = remember {
+        runCatching {
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: ""
+        }.getOrDefault("")
+    }
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
@@ -358,7 +363,7 @@ private fun AboutContent() {
             Spacer(Modifier.padding(4.dp))
             Text(ctx.getString(R.string.app_tagline), style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.padding(8.dp))
-            Text(ctx.getString(R.string.about_version, "0.1.0"), style = MaterialTheme.typography.bodySmall)
+            Text(ctx.getString(R.string.about_version, version), style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.padding(8.dp))
             Text(ctx.getString(R.string.about_desc),
                  style = MaterialTheme.typography.bodySmall,

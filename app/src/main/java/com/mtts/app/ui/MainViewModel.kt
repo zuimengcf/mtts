@@ -65,6 +65,7 @@ enum class SettingsItem(val label: String, val desc: String) {
     CLONE_VOICE("克隆音色", "导入音频，零样本克隆任意音色"),
     SYSTEM_VOICE("系统默认音色", "外部 App 经系统 TTS 朗读时（未指定音色）使用的音色"),
     MODEL_DOWNLOAD("Sherpa 模型下载", "下载 Matcha / Kokoro / MeloTTS 扩展模型"),
+    MILI_DOWNLOAD("mili 模型下载", "下载 mili 离线神经语音模型（3 声音 + 多音字前端）"),
     DIALOG_FEATURE("对话功能", "旁白 / 角色 / 声音分组 / 情感"),
     PREPROCESS("文本预处理", "文字替换 / 多音字"),
     TEST_TEXT("测试文本", "修改内置测试的默认文本"),

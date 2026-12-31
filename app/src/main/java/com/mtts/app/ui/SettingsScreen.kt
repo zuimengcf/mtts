@@ -217,6 +217,7 @@ SettingsItem.PREPROCESS -> {
                         DialogFeaturePageContent(vm, uiState.dialogFeaturePage!!)
                     }
                 }
+                SettingsItem.MILI_DOWNLOAD -> MiliModelDownloadContent(vm)
                 SettingsItem.MODEL_DOWNLOAD -> SherpaModelDownloadContent(vm)
                 SettingsItem.CLONE_VOICE -> CloneVoiceContent(vm)
                 SettingsItem.SYSTEM_VOICE -> SystemVoiceContent(vm)
@@ -1436,6 +1437,7 @@ private fun settingsItemIcon(item: SettingsItem): ImageVector = when (item) {
     SettingsItem.SETTINGS_IO -> Icons.Default.FileOpen
     SettingsItem.DIALOG_FEATURE -> Icons.Default.Chat
     SettingsItem.MODEL_DOWNLOAD -> Icons.Default.FileOpen
+    SettingsItem.MILI_DOWNLOAD -> Icons.Default.RecordVoiceOver
 }
 
 /** 全局设置导入导出：除语音包外的全部 SharedPreferences + 替换规则 */
@@ -1541,6 +1543,32 @@ fun SettingsIoContent(vm: MainViewModel) {
 /** Sherpa 模型下载 —— 扩展模型（Matcha / Kokoro / MeloTTS）在线安装 */
 @Composable
 private fun SherpaModelDownloadContent(vm: MainViewModel) {
+    ModelDownloadList(
+        vm = vm,
+        title = "Sherpa 模型下载",
+        subtitle = "内置 Piper 双音色已随 App 附带；以下扩展模型一键下载安装，安装后立即出现在音色列表。",
+        filter = { it.family != "zipvoice" && it.family != "mili" }
+    )
+}
+
+/** mili 模型下载 —— mili-tts 离线神经语音（苏晴 / 林溪 / 陆川 + 多音字前端） */
+@Composable
+private fun MiliModelDownloadContent(vm: MainViewModel) {
+    ModelDownloadList(
+        vm = vm,
+        title = "mili 模型下载",
+        subtitle = "离线神经语音（4.5M 参数 · 24kHz · Apache-2.0）。装上任一声音后，侧栏会出现 mili 引擎。",
+        filter = { it.family == "mili" }
+    )
+}
+
+@Composable
+private fun ModelDownloadList(
+    vm: MainViewModel,
+    title: String,
+    subtitle: String,
+    filter: (com.mtts.app.engine.SherpaModelDownload.ModelItem) -> Boolean = { true }
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     // 各模型安装状态（重进页面时刷新）
@@ -1564,15 +1592,15 @@ private fun SherpaModelDownloadContent(vm: MainViewModel) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        AppSectionTitle("Sherpa 模型下载")
+        AppSectionTitle(title)
         Text(
-            "内置 Piper 双音色已随 App 附带；以下扩展模型一键下载安装，安装后立即出现在音色列表。",
+            subtitle,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.secondary
         )
 
         com.mtts.app.engine.SherpaModelDownload.models
-            .filter { it.family != "zipvoice" }   // zipvoice 家族的下载入口在克隆页
+            .filter(filter)
             .forEach { model ->
             val isInstalled = installed[model.id] == true
             val prog = progress[model.id]

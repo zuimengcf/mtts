@@ -301,6 +301,14 @@ object AppPrefs {
     fun setSelectedEngine(code: String) =
         putString(KEY_SELECTED_ENGINE, code)
 
+    // ---------- 系统默认音色（系统 TTS 调度无 voiceName 时使用的音色） ----------
+    private const val KEY_SYSTEM_DEFAULT_VOICE = "system_default_voice"
+    /** 用户显式指定的系统默认音色（完整名 "engineCode:shortName"）；空 = 自动（旧行为） */
+    fun getSystemDefaultVoice(): String =
+        getString(KEY_SYSTEM_DEFAULT_VOICE, "")?.trim().orEmpty()
+    /** 保存系统默认音色；传空串恢复自动 */
+    fun setSystemDefaultVoice(v: String) =
+        putString(KEY_SYSTEM_DEFAULT_VOICE, v.trim())
     // ---------- 群聊对话持久化（角色 + 脚本） ----------
 
     private const val KEY_DIALOG_ROLES = "dialog_roles"      // 每行：标签|引擎|音色|头像|禁言
@@ -428,10 +436,18 @@ object AppPrefs {
         }
         val cur = roles.firstOrNull { it.name == name } ?: return false
         if (cur.count >= HIGH_FREQ_THRESHOLD) {
-            // ★ 满 5 次 → 注册为正式角色（自动分配：按性别分组装载，未指定固定音色）
+            // ★ 满 5 次 → 注册为正式角色（自动分配：按分组装载，未指定固定音色）
             val chars = loadCharacters().toMutableList()
             if (chars.none { it.name == name }) {
-                chars.add(com.mtts.app.util.DialogCharacter(name = name, group = cur.gender, manual = false))
+                // ★ zv-fix94：自动注册时顺手按名字特征猜一个年龄段（猜不到留空）
+                val ageGuess = com.mtts.app.util.DialogFeature.guessAgeGroupByName(name)
+                // ★ zv-fix96：分组统一 —— 角色只挂【声音分组】。
+                //   优先按「性别+年龄段」挑一个已有声音分组，挑不到才退化为直接用性别当分组名。
+                val grp = com.mtts.app.util.DialogFeature
+                    .pickVoiceGroupFor(cur.gender, ageGuess)?.name ?: cur.gender
+                chars.add(com.mtts.app.util.DialogCharacter(
+                    name = name, group = grp, manual = false,
+                    ageGroup = ageGuess))
                 saveCharacters(chars)
             }
             roles.removeAll { it.name == name }
@@ -443,15 +459,15 @@ object AppPrefs {
     }
 
     /**
-     * 声音分组：每行 "分组名|性别|音色列表"，音色列表形如 "eng1:v1,eng2:v2"（逗号分隔多选，可空）。
-     * 兼容旧格式 "分组名|性别" / "分组名|性别|引擎|音色"。
+     * 声音分组：每行 "分组名|性别|音色列表|年龄段"，音色列表形如 "eng1:v1,eng2:v2"（逗号分隔多选，可空）。
+     * 兼容旧格式 "分组名|性别" / "分组名|性别|引擎|音色"（无第4字段 → 年龄段空）。
      */
     fun saveVoiceGroups(groups: List<com.mtts.app.util.DialogVoiceGroup>) {
         val sb = StringBuilder()
         for (g in groups) {
             sb.append(g.name).append('|').append(g.gender).append('|')
             val parts = g.voices.joinToString(",") { (e, v) -> "$e:$v" }
-            sb.append(parts).append('\n')
+            sb.append(parts).append('|').append(g.ageGroup).append('\n')
         }
         putString(KEY_VOICE_GROUPS, sb.toString())
     }
@@ -464,11 +480,15 @@ object AppPrefs {
             if (p[0].isNotBlank()) {
                 val voices = ArrayList<Pair<String, String>>()
                 val raw = p.getOrNull(2)?.trim().orEmpty()
+                // ★ zv-fix94：旧格式第3/4字段是 "引擎|音色"（第4字段是音色，不是年龄段）。
+                //   判定：第3字段不含 ':' 且不为空 → 旧格式（此时第4字段被音色占用，年龄段留空）。
+                var age = p.getOrNull(3)?.trim().orEmpty()
                 if (raw.isNotEmpty() && !raw.contains(":")) {
                     // 旧格式第3/4字段：单个 引擎|音色
                     val e = raw
                     val v = p.getOrNull(3)?.trim().orEmpty()
                     if (e.isNotBlank() && v.isNotBlank()) voices.add(e to v)
+                    age = ""
                 } else if (raw.isNotEmpty()) {
                     // 新格式：eng1:v1,eng2:v2
                     for (pair in raw.split(",")) {
@@ -483,16 +503,26 @@ object AppPrefs {
                 out.add(com.mtts.app.util.DialogVoiceGroup(
                     name = p[0].trim(),
                     gender = p.getOrNull(1)?.trim()?.ifBlank { "女" } ?: "女",
-                    voices = voices))
+                    voices = voices,
+                    ageGroup = age))
             }
         }
         return out
     }
 
-    /** 角色：每行 "角色名|分组名|引擎|音色|manual"；空=清空 */
+    /**
+     * 角色：每行 "名|分组|引擎|音色|manual|(旧人物分组，已废弃)|年龄段|上次使用|使用次数"；空=清空。
+     *
+     * ★ zv-fix96：分组统一 ——「角色分组」与「声音分组」合并成同一套概念：
+     * 角色的 `group` 就是它所属的【声音分组】名，不再另设人物分组。
+     * 第 6 列（旧 `category`）只保留占位以兼容旧数据，写盘时恒为空。
+     */
     fun saveCharacters(chars: List<com.mtts.app.util.DialogCharacter>) {
         val sb = StringBuilder()
-        for (c in chars) sb.append(c.name).append('|').append(c.group).append('|').append(c.engineCode).append('|').append(c.voice).append('|').append(c.manual).append('\n')
+        for (c in chars) sb.append(c.name).append('|').append(c.group).append('|')
+            .append(c.engineCode).append('|').append(c.voice).append('|').append(c.manual).append('|')
+            .append("").append('|').append(c.ageGroup).append('|')
+            .append(c.lastUsedAt).append('|').append(c.useCount).append('\n')
         putString(KEY_CHARACTERS, sb.toString())
     }
     fun loadCharacters(): List<com.mtts.app.util.DialogCharacter> {
@@ -501,13 +531,103 @@ object AppPrefs {
             val t = line.trim()
             if (t.isEmpty()) continue
             val p = t.split('|')
-            if (p[0].isNotBlank()) out.add(com.mtts.app.util.DialogCharacter(
-                name = p[0].trim(), group = p.getOrNull(1)?.trim().orEmpty(),
-                engineCode = p.getOrNull(2)?.trim().orEmpty(), voice = p.getOrNull(3)?.trim().orEmpty(),
-                manual = p.getOrNull(4)?.trim()?.toBooleanStrictOrNull() ?: false))
+            if (p[0].isNotBlank()) {
+                val grpRaw = p.getOrNull(1)?.trim().orEmpty()
+                val oldCat = p.getOrNull(5)?.trim().orEmpty()
+                // ★ zv-fix96 迁移：旧「人物分组」并入声音分组（group 为空时用旧值补位）
+                val group = grpRaw.ifBlank { oldCat }
+                out.add(com.mtts.app.util.DialogCharacter(
+                    name = p[0].trim(), group = group,
+                    engineCode = p.getOrNull(2)?.trim().orEmpty(), voice = p.getOrNull(3)?.trim().orEmpty(),
+                    manual = p.getOrNull(4)?.trim()?.toBooleanStrictOrNull() ?: false,
+                    ageGroup = p.getOrNull(6)?.trim().orEmpty(),
+                    lastUsedAt = p.getOrNull(7)?.trim()?.toLongOrNull() ?: 0L,
+                    useCount = p.getOrNull(8)?.trim()?.toIntOrNull() ?: 0))
+            }
         }
         return out
     }
+
+    // ---------- ★ zv-fix94：人物过期（按「多久没在朗读中出现」判定） ----------
+
+    private const val KEY_CHAR_EXPIRE_DAYS = "dialog_char_expire_days"   // 0=不判定过期
+    private const val KEY_CHAR_AUTO_EXPIRE = "dialog_char_auto_expire"   // 朗读时把过期角色自动收进「过期」区
+
+    /** 过期阈值（天）。0 或负数 = 不启用过期判定（默认 30 天）。 */
+    fun getCharExpireDays(): Int = getInt(KEY_CHAR_EXPIRE_DAYS, 30).coerceAtLeast(0)
+    fun setCharExpireDays(days: Int) = putInt(KEY_CHAR_EXPIRE_DAYS, days.coerceAtLeast(0))
+
+    /** 朗读时是否自动把过期角色标记为过期（默认开） */
+    fun isCharAutoExpireEnabled(): Boolean = getBoolean(KEY_CHAR_AUTO_EXPIRE, true)
+    fun setCharAutoExpireEnabled(on: Boolean) = putBoolean(KEY_CHAR_AUTO_EXPIRE, on)
+
+    /** 某角色是否过期（days<=0 视为不启用过期 → 永不过期；从未用过 → 从创建时间起算不可知，按 0 处理视为未过期） */
+    fun isCharacterExpired(c: com.mtts.app.util.DialogCharacter, now: Long = System.currentTimeMillis()): Boolean {
+        val days = getCharExpireDays()
+        if (days <= 0) return false
+        if (c.lastUsedAt <= 0L) return false       // 从未朗读过 → 不判过期（避免刚批量导入就被清）
+        return now - c.lastUsedAt > days.toLong() * 24L * 3600_000L
+    }
+
+    /** 距上次使用的天数（从未用过返回 -1） */
+    fun daysSinceUsed(c: com.mtts.app.util.DialogCharacter, now: Long = System.currentTimeMillis()): Int {
+        if (c.lastUsedAt <= 0L) return -1
+        return ((now - c.lastUsedAt) / (24L * 3600_000L)).toInt()
+    }
+
+    // ---- 朗读命中的节流写入（避免每段都 popen 一次 prefs 写盘） ----
+    private val charTouchLastWrite = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
+     * 朗读命中某角色 → 记录「最近使用时间 + 使用次数」（节流 60s 写盘一次）。
+     * 同时把旧 data class 的过期判定所需字段刷新。
+     */
+    fun touchCharacter(name: String) {
+        if (name.isBlank()) return
+        val now = System.currentTimeMillis()
+        val last = charTouchLastWrite[name] ?: 0L
+        if (now - last < 60_000L) return
+        charTouchLastWrite[name] = now
+        try {
+            val list = loadCharacters().toMutableList()
+            val idx = list.indexOfFirst { it.name == name }
+            if (idx < 0) return
+            list[idx] = list[idx].copy(lastUsedAt = now, useCount = list[idx].useCount + 1)
+            saveCharacters(list)
+        } catch (_: Throwable) {}
+    }
+
+    /** 手动刷新某角色「最近使用」（= 取消过期标记） */
+    fun refreshCharacter(name: String) {
+        if (name.isBlank()) return
+        try {
+            val list = loadCharacters().toMutableList()
+            val idx = list.indexOfFirst { it.name == name }
+            if (idx < 0) return
+            list[idx] = list[idx].copy(lastUsedAt = System.currentTimeMillis())
+            saveCharacters(list)
+        } catch (_: Throwable) {}
+    }
+
+    /** 批量删除过期角色（同时清掉抽象计数，避免朗读时残留计数把角色复活） */
+    fun purgeExpiredCharacters(): Int {
+        val all = loadCharacters()
+        val now = System.currentTimeMillis()
+        val keep = all.filterNot { isCharacterExpired(it, now) }
+        val removed = all.size - keep.size
+        if (removed > 0) {
+            saveCharacters(keep)
+            for (c in all) if (keep.none { it.name == c.name }) removeAbstractRole(c.name)
+        }
+        return removed
+    }
+
+    /**
+     * ★ zv-fix96：所有角色所属分组名（= 声音分组名，去重排序）。
+     * 以前这里读的是已废弃的 `category`（人物分组），现统一到 `group`。
+     */
+    fun characterCategories(): List<String> =
+        loadCharacters().map { it.group.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
 
     /** 旁白：每行 "引擎|音色"（多选）；空=清空 */
     fun saveNarrators(narrators: List<com.mtts.app.util.DialogNarrator>) {
@@ -866,8 +986,11 @@ object AppPrefs {
         "牛气", "牛皮", "牛人", "牛市", "吹牛", "牢牛", "水牛", "蜗牛", "奶牛",
         // 狼 (wolf)
         "狼烟", "狼藉", "狼狈", "色狼", "灰太狼", "中山狼",
-        // 龙 (dragon)
+        // 龙 (dragon) ★ zv-fix98k：补人名/服饰/塑料义（龙威/龙袍/尼龙…），避免名字带「龙」就放龙吼
         "龙卷风", "恐龙", "龙头", "龙舟", "龙脉", "水龙", "火龙", "过山龙",
+        "龙威", "龙袍", "龙椅", "龙颜", "龙王", "青龙", "黑龙", "金龙", "白龙", "成龙", "尼龙",
+        // 马 (horse) ★ zv-fix98k：补成语义（青梅竹马里的「马」不是马）
+        "青梅竹马", "竹马", "龙马精神", "马到成功", "走马上任", "千军万马", "马不停蹄", "马首是瞻",
         // 鸟 (bird)
         "鸟瞰", "鸟笼", "海鸟", "候鸟", "鸟巢", "菜鸟",
         // 水 (water)
@@ -899,6 +1022,23 @@ object AppPrefs {
             if (t.isNotEmpty()) out.add(t)
         }
         return out
+    }
+
+    /**
+     * ★ zv-fix98k：增量迁移 —— 把新增的内置规避词补进用户已存清单。
+     *   BUILTIN_SFX_BLOCKED_WORDS 只在首启播种一次，老用户拿不到后加的条目
+     *   （青梅竹马 / 龙威 等），故用版本号做一次性补写：只增不删，不动用户自己的词。
+     */
+    private const val KEY_SFX_BLOCKED_MIGRATED = "sfx_blocked_words_migrated_v1"
+    fun migrateSfxBlockedWordsAdditions() {
+        if (getBoolean(KEY_SFX_BLOCKED_MIGRATED, false)) return
+        val cur = loadSfxBlockedWords().toMutableList()
+        var added = false
+        for (w in BUILTIN_SFX_BLOCKED_WORDS) {
+            if (w.isNotBlank() && !cur.contains(w)) { cur.add(w); added = true }
+        }
+        if (added) saveSfxBlockedWords(cur)
+        putBoolean(KEY_SFX_BLOCKED_MIGRATED, true)
     }
 
     /** 追加一个反屏蔽词（去重后返回新列表） */

@@ -28,16 +28,29 @@ package com.mtts.app.util
  */
 const val HIGH_FREQ_THRESHOLD = 5
 
+/** ★ 年龄段（zv-fix94）：声音分组与角色共用同一套标签，顺序由幼到老 */
+val AGE_GROUPS: List<String> = listOf("幼", "少年", "青年", "中年", "老年")
+
 /** 声音分组：女/男/老/少等（可绑定多个引擎+音色，角色按名字稳定分配到其中一个） */
 data class DialogVoiceGroup(
     val name: String = "女",
-    val gender: String = "女",                        // 女 / 男 / 老 / 少
-    val voices: List<Pair<String, String>> = emptyList()  // (engineCode, voice) 多选列表，可空=按性别自动挑
+    val gender: String = "女",                        // 女 / 男
+    val voices: List<Pair<String, String>> = emptyList(),  // (engineCode, voice) 多选列表，可空=按性别自动挑
+    val ageGroup: String = ""                          // ★ zv-fix94：年龄段（AGE_GROUPS 之一，空=不限）
 ) {
     /** 兼容：单引擎+音色视图（旧字段用法），取第一个 */
     val engineCode: String get() = voices.firstOrNull()?.first ?: ""
     val voice: String get() = voices.firstOrNull()?.second ?: ""
 }
+
+/** ★ zv-fix94：声音分组预设模板 —— 按「性别 + 年龄段 + 用途」给出的详细预设，
+ *  一键创建，省得用户从空分组从头挑音色。 */
+data class VoiceGroupPreset(
+    val name: String,
+    val gender: String,
+    val ageGroup: String,
+    val hint: String
+)
 
 /** 角色：固定绑定一个分组 + 可选固定音色（空=从分组自动装载） */
 data class DialogCharacter(
@@ -45,7 +58,12 @@ data class DialogCharacter(
     val group: String = "",      // 所属声音分组（如 女 / 男）
     val engineCode: String = "", // 固定引擎（空=从分组/默认）
     val voice: String = "",      // 固定音色（空=从分组自动匹配）
-    val manual: Boolean = false  // true=手动分配（用户手动指定固定音色）；false=自动分配
+    val manual: Boolean = false, // true=手动分配（用户手动指定固定音色）；false=自动分配
+    // ---------- ★ zv-fix94 新增 ----------
+    // ★ zv-fix96：「人物分组」字段（原 category）已删除 —— 分组只有一套，就是上面的 `group`（声音分组）。
+    val ageGroup: String = "",   // 年龄段（AGE_GROUPS 之一；空=未设定）
+    val lastUsedAt: Long = 0L,   // 最近一次朗读命中时间（epoch ms；0=从未朗读）→ 过期判定依据
+    val useCount: Int = 0        // 累计朗读命中次数
 )
 
 /** 抽象角色（朗读积累中，未达注册阈值）：名字 + 已朗读次数 */
@@ -60,7 +78,23 @@ data class DetectedRole(
     val name: String = "",
     val rule: String = "",       // 命中句式说明（如 名字+冒号+引号）
     val gender: String = "女",   // 推测性别分组（他多→男）
-    val count: Int = 1           // 在文本中作为说话人被识别的次数（权重，越高越可信）
+    val count: Int = 1,          // 在文本中作为说话人被识别的次数（权重，越高越可信）
+    val ageGroup: String = ""    // ★ zv-fix94：推测年龄段（AGE_GROUPS 之一，空=未判定）
+)
+
+/** ★ zv-fix94：全本人物分析结果（比 DetectedRole 多章节/存在感/是否已注册） */
+data class BookCharacterStat(
+    val name: String = "",
+    val gender: String = "女",
+    val rule: String = "",        // 主要命中规则
+    val count: Int = 0,           // 说话次数（加权）
+    val presence: Int = 0,        // 全本提及次数（含旁白）
+    val chapters: Int = 0,        // 出现在多少个章节
+    val firstChapter: Int = 1,    // 首次出现章节
+    val lastChapter: Int = 1,     // 最后出现章节
+    val ageGroup: String = "",    // 推测年龄段
+    val registered: Boolean = false,  // 是否已注册为正式角色
+    val group: String = ""        // 已注册时的声音分组
 )
 
 /** 旁白音色（可多个，轮询） */
@@ -93,6 +127,53 @@ data class DialogSeg(
 )
 
 object DialogFeature {
+
+    // ==================== ★ zv-fix94：声音分组详细预设 ====================
+
+    /**
+     * 声音分组预设模板（性别 × 年龄段 × 用途）。
+     * UI 里「从预设创建」一键生成分组，之后仍可自由绑定音色。
+     * 年龄段取值与 AGE_GROUPS 一致：幼 / 少年 / 青年 / 中年 / 老年。
+     */
+    val VOICE_GROUP_PRESETS: List<VoiceGroupPreset> = listOf(
+        // ---- 女 ----
+        VoiceGroupPreset("女童", "女", "幼", "稚气、清脆的幼女声（八岁以下）"),
+        VoiceGroupPreset("少女", "女", "少年", "清亮甜美，少女感（学生/少女）"),
+        VoiceGroupPreset("青年女", "女", "青年", "自然温和的成年女声（主角/女性角色）"),
+        VoiceGroupPreset("御姐", "女", "青年", "偏低偏冷的成熟女声，气场强"),
+        VoiceGroupPreset("中年女", "女", "中年", "沉稳厚实的母亲/长辈女声"),
+        VoiceGroupPreset("老年女", "女", "老年", "苍老缓慢，老太太/外婆"),
+        // ---- 男 ----
+        VoiceGroupPreset("男童", "男", "幼", "尖细稚气的男孩声（十岁以下）"),
+        VoiceGroupPreset("少年男", "男", "少年", "干净的少年音，介于童声与成年之间"),
+        VoiceGroupPreset("青年男", "男", "青年", "清朗的青年男主声"),
+        VoiceGroupPreset("大叔", "男", "中年", "低沉浑厚的成熟男声，力量感"),
+        VoiceGroupPreset("中年男", "男", "中年", "日常中年男声，父亲/上司"),
+        VoiceGroupPreset("老年男", "男", "老年", "苍老沙哑，老者/师父"),
+        // ---- 特殊用途 ----
+        VoiceGroupPreset("旁白", "女", "青年", "中性平稳，适合通篇旁白"),
+        VoiceGroupPreset("解说", "男", "中年", "纪录片式沉稳解说"),
+        VoiceGroupPreset("反派", "男", "中年", "偏阴冷、低沉的恶役声"),
+        VoiceGroupPreset("群演", "男", "青年", "路人/群杂，无需个性化")
+    )
+
+    /** ★ zv-fix94：年龄段的推测（仅按名字/上下文特征做启发，命中不了返回空） */
+    private val AGE_YOUNG_HINTS = listOf(
+        "童", "小孩", "孩子", "娃娃", "婴儿", "小丫头", "小子", "小鬼", "少年", "少女",
+        "萝莉", "正太", "学生", "小屁孩", "丫头", "弟弟", "妹妹", "小琼", "小艾"
+    )
+    private val AGE_ELDER_HINTS = listOf(
+        "老", "爷", "婆", "奶", "姥", "翁", "闆", "老师", "师父", "师娘", "太公", "太婆",
+        "长老", "长者", "老伯", "阿姨", "大爷", "大妈", "前辈", "老人家", "族长", "掌柜"
+    )
+
+    /** 依名字/上下文特征猜年龄段（空串=无法判断） */
+    fun guessAgeGroupByName(name: String): String {
+        if (name.isBlank()) return ""
+        if (AGE_YOUNG_HINTS.any { name.contains(it) }) return "少年"
+        if (AGE_ELDER_HINTS.any { name.contains(it) }) return "老年"
+        return ""
+    }
 
     /** 引号对（含中文引号） */
     private val QUOTE_PAIRS = listOf(
@@ -455,7 +536,11 @@ object DialogFeature {
         }
         // 从分组装载：优先用分组绑定的音色列表（过滤被屏蔽），否则按分组性别自动匹配
         val groups = AppPrefs.loadVoiceGroups()
-        val group = groups.firstOrNull { it.name == char.group }
+        var group = groups.firstOrNull { it.name == char.group }
+        // ★ zv-fix94：角色未绑定分组（或分组已被删）但设了年龄段 → 按年龄段挑一个分组
+        if (group == null && char.ageGroup.isNotBlank()) {
+            group = groups.firstOrNull { it.ageGroup == char.ageGroup }
+        }
         // ① 分组绑定了多个音色 → 过滤被屏蔽后，按角色名稳定 hash 分配其中一个（同一角色始终同一音色）
         if (group != null && group.voices.isNotEmpty()) {
             val list = group.voices.filterNot { (e, v) -> AppPrefs.isVoiceMuted(e, v) }
@@ -561,7 +646,10 @@ object DialogFeature {
         text: String,
         engineVoicesByEngine: (String) -> List<com.mtts.app.engine.Voice>,
         defaultEngine: String,
-        defaultVoice: String
+        defaultVoice: String,
+        /** ★ 本次请求实际指定的音色（客户端 voiceName 解析结果）。非空时同样优先于旁白列表。 */
+        requestEngine: String = defaultEngine,
+        requestVoice: String = defaultVoice
     ): List<DialogSeg>? {
         if (!AppPrefs.isDialogFeatureEnabled()) return null
         if (text.isBlank()) return null
@@ -588,7 +676,17 @@ object DialogFeature {
         }
 
         val characters = AppPrefs.loadCharacters()
-        val narrators = AppPrefs.loadNarrators()
+        val loadedNarrators = AppPrefs.loadNarrators()
+        // ★★ zv-fix90 旁白音色「锁定」：只要本次请求解析出了音色（客户端显式 voiceName
+        //   或系统默认音色兜底链），旁白就【只用】该音色——不进入旁白列表、不参与
+        //   15% 段落级轮询。zv-fix85 只把它排到列表首位，列表还有旧旁白时轮询
+        //   仍会随机切回微软双声，表现为「锁定音色还是不生效」。
+        //   仅当请求链完全没给出音色（reqV 为空）时，才回退到用户配置的旁白列表轮询。
+        //   对白段不受影响：已注册角色/发言人表仍按对话功能规则分配音色。
+        val reqEngSafe = safeEngine(requestEngine, defaultEngineSafe)
+        val reqV = requestVoice.ifBlank { defaultV }
+        val narrators = if (reqV.isBlank()) loadedNarrators
+        else listOf(com.mtts.app.util.DialogNarrator(reqEngSafe, reqV))
         val emotions = AppPrefs.loadEmotions()
         val groups = AppPrefs.loadVoiceGroups()
 
@@ -642,6 +740,8 @@ object DialogFeature {
                  if (speaker.isNotBlank()) {
                   val char = characters.firstOrNull { it.name == speaker }
                   if (char != null) {
+                        // ★ zv-fix94：记录最近使用时间/次数（供「人物过期」判定，节流写盘）
+                        AppPrefs.touchCharacter(char.name)
                         val (ce, cv) = resolveCharacterVoice(char, engineVoicesByEngine, defaultEngineSafe)
                         eng = safeEngine(ce, defaultEngineSafe)
                         voice = cv.ifBlank { defaultV }
@@ -853,10 +953,43 @@ object DialogFeature {
     }
 
     /**
+     * ★ zv-fix95：NER 滑窗人名识别。
+     *
+     * NerOnnx.MAX_LEN = 256（≈250 汉字）——旧实现把整段文本一次喂进去，
+     * 全本分析里每块 1500 字 → 只看得到开头 1/6，后面的人名全被截断丢弃，
+     * 表现为「识别率极低 / 未识别到人物」。
+     *
+     * 这里按 240 字滑窗、重叠 16 字（避免把跨窗的人名切断）逐片识别，
+     * 返回 name → 命中的切片数（用于加权）。
+     */
+    private fun detectNamesWithNer(text: String): Map<String, Int> {
+        val out = LinkedHashMap<String, Int>()
+        if (text.isBlank()) return out
+        val win = 240
+        val step = win - 16
+        var off = 0
+        while (off < text.length) {
+            val end = minOf(off + win, text.length)
+            val slice = text.substring(off, end)
+            val seen = HashSet<String>()
+            for (p in NerOnnx.persons(slice)) {
+                val clean = postTailClean(p)
+                if (clean.length < 2) continue
+                if (clean in PRONOUN_BLACKLIST || clean in PHRASE_BLACKLIST) continue
+                if (!seen.add(clean)) continue      // 同片重复只算一次
+                out[clean] = (out[clean] ?: 0) + 1
+            }
+            if (end >= text.length) break
+            off += step
+        }
+        return out
+    }
+
+    /**
      * 从小说文本自动识别说话人（强格式：冒号+引号结构，避免"知道/街道"误判）。
      * 返回 DetectedRole 列表（人名 + 命中规则 + 推测性别分组），UI 只展示这两样。
      */
-    fun autoDetectCharacters(text: String): List<DetectedRole> {
+    fun autoDetectCharacters(text: String, useNer: Boolean = true): List<DetectedRole> {
         if (text.isBlank()) return emptyList()
         // 1) 提取名字：统计出现次数（权重）+ 命中规则
         val countMap = HashMap<String, Int>()       // name -> 出现次数
@@ -867,24 +1000,24 @@ object DialogFeature {
         //    —— 动作/神态/并列/引号后置全覆盖，不依赖"说/道"动词（Linux 融合评测 F1=0.846）
         //    ★ 懒加载：不判 isReady（未加载时 persons() 内部自动加载，失败返回空）
         var nerHits = 0
-        val allText = text
-        if (allText.isNotBlank()) {
+        if (useNer && text.isNotBlank()) {
             try {
-                for (p in NerOnnx.persons(allText)) {
-                    val clean = postTailClean(p)
-                    if (clean.length >= 2 && clean !in PRONOUN_BLACKLIST && clean !in PHRASE_BLACKLIST) {
-                        // ★ 模型高置信：等同 5 次规则出现 → 默认勾选（>= HIGH_FREQ_THRESHOLD）
-                        countMap[clean] = (countMap[clean] ?: 0) + 5
-                        if (clean !in ruleMap) ruleMap[clean] = "模型识别（NER）"
-                        nerHits++
-                    }
+                // ★ zv-fix95：模型窗口只有 256 token（≈250 汉字），旧实现把整块文本直接喂进去
+                //   → 只看得到开头 1/6，后面的人名全部漏掉。改为 240 字滑窗逐片识别。
+                for ((name, hits) in detectNamesWithNer(text)) {
+                    // ★ zv-fix97：NER 计分降权。旧 5×hits 虚高——一本书出现几十次的
+                    //   路人名被 5×N 一托就冲过 HIGH_FREQ_THRESHOLD 默认勾上，默认勾选里全是噪声。
+                    //   新计分：首窗 3 分、后续每窗 +1，且不超过出现次数级别的量级。
+                    countMap[name] = (countMap[name] ?: 0) + (if (hits == 1) 3 else 3 + (hits - 1))
+                    if (name !in ruleMap) ruleMap[name] = "模型识别（NER）"
+                    nerHits++
                 }
-                com.mtts.app.util.MttsLog.d("NER", "autoDetect: NER hits=${nerHits}, ready=${NerOnnx.isReady}")
+                com.mtts.app.util.MttsLog.d("NER", "autoDetect: NER hits=${nerHits}, len=${text.length}, ready=${NerOnnx.isReady}")
             } catch (t: Throwable) {
                 com.mtts.app.util.MttsLog.w("NER", "detect err: ${t.message}")
             }
         } else {
-            com.mtts.app.util.MttsLog.d("NER", "autoDetect: NER skipped (ready=${NerOnnx.isReady}, state=${NerOnnx.loadState})")
+            com.mtts.app.util.MttsLog.d("NER", "autoDetect: NER skipped (useNer=$useNer, ready=${NerOnnx.isReady}, state=${NerOnnx.loadState})")
         }
         // ★ 统计驱动发现（主力）：动作/神态描写引导的发言（"林玖皱起眉头：「…」"）也能自动发现人名
         for (n in discoverSpeakersByStats(text)) {
@@ -978,10 +1111,237 @@ object DialogFeature {
                 rule = ruleMap[n] ?: "",
                 // ★ 性别判定：名称特征词优先（周掌柜→男、林晚→女、苍宫月→月=女），再代词兜底，最后默认女
                 gender = guessGender(n, s, h),
-                count = mergedMap[n] ?: 1
+                count = mergedMap[n] ?: 1,
+                ageGroup = guessAgeGroupByName(n)   // ★ zv-fix94
             ))
         }
         return out
+    }
+
+    // ==================== ★ zv-fix94：全本人物分析 ====================
+
+    /** 章节标题正则（第X章/卷/回/节、Chapter N） */
+    private val CHAPTER_HEAD_RE = Regex(
+        """^\s*(第\s*[0-9零一二三四五六七八九十百千两]+\s*[章卷回节]|[Cc]hapter\s*\d+|【[^】]{1,12}】\s*$)"""
+    )
+
+    /** 按章节标题切分文本 → 每段带章节号（1 起）。无章节标题 → 整体算第 1 章。 */
+    private fun splitByChapters(text: String): List<String> {
+        val out = ArrayList<String>()
+        val sb = StringBuilder()
+        for (line in text.lines()) {
+            if (CHAPTER_HEAD_RE.containsMatchIn(line) && sb.isNotEmpty()) {
+                out.add(sb.toString()); sb.setLength(0)
+            }
+            sb.append(line).append('\n')
+        }
+        if (sb.isNotEmpty()) out.add(sb.toString())
+        if (out.isEmpty()) out.add(text)
+        return out
+    }
+
+    /** 按字符上限切块（优先在换行处断开，避免切断人名） */
+    private fun chunkText(text: String, maxChars: Int = 1500): List<String> {
+        val out = ArrayList<String>()
+        val sb = StringBuilder()
+        for (line in text.lines()) {
+            if (sb.length + line.length + 1 > maxChars && sb.isNotEmpty()) {
+                out.add(sb.toString()); sb.setLength(0)
+            }
+            sb.append(line).append('\n')
+        }
+        if (sb.isNotEmpty()) out.add(sb.toString())
+        return out
+    }
+
+    /**
+     * ★ zv-fix94：全本人物分析。
+     *
+     * 与「自动识别角色（粘贴片段）」的区别：
+     *  - 全本按**章节**切分、逐章逐块（1500 字/块）跑识别，避免 NER 的 256 token 上限只看到开头；
+     *  - 统计每个名字的：说话次数、全本提及次数、出现章节数、首末出现章节；
+     *  - 合并为 DetectedRole 风格结果（含性别 / 年龄段推测 / 是否已注册）；
+     *  - 可回调进度（onProgress(已处理块, 总块数)），供 UI 显示进度条。
+     *
+     * 注意：这是**纯分析**，不写 AppPrefs —— 要不要注册由用户在 UI 勾选后决定。
+     */
+    fun analyzeWholeBook(
+        text: String,
+        onProgress: ((Int, Int) -> Unit)? = null,
+        onCancel: (() -> Boolean)? = null
+    ): List<BookCharacterStat> {
+        if (text.isBlank()) return emptyList()
+        val chapters = splitByChapters(text)
+        val totalChunks = chapters.sumOf { chunkText(it).size }.coerceAtLeast(1)
+        var done = 0
+
+        val speakCount = HashMap<String, Int>()          // 说话次数（加权）
+        val ruleMap = HashMap<String, String>()
+        val chapterSet = HashMap<String, MutableSet<Int>>()
+        val mentionCount = HashMap<String, Int>()
+
+        var cancelled = false
+        for ((ci, chap) in chapters.withIndex()) {
+            if (cancelled) break
+            for (blk in chunkText(chap)) {
+                if (onCancel?.invoke() == true) { cancelled = true; break }
+                // ★ zv-fix95：规则识别按块跑；NER 在下面【整本一次滑窗】统一跑，
+                //   否则每块都要 7 次 NER 推理（447 块 → 3000+ 次）会慢到不可用。
+                val found = autoDetectCharacters(blk, useNer = false)
+                for (r in found) {
+                    speakCount[r.name] = (speakCount[r.name] ?: 0) + r.count
+                    if (r.name !in ruleMap) ruleMap[r.name] = r.rule
+                    chapterSet.getOrPut(r.name) { HashSet() }.add(ci + 1)
+                }
+                done++
+                onProgress?.invoke(done, totalChunks)
+            }
+        }
+        // ★ zv-fix95：整本一次性 NER 滑窗（240 字/窗）——补上规则抓不到的人名
+        if (!cancelled) {
+            try {
+                val nerNames = detectNamesWithNer(text)
+                // 章节偏移表：一次拼好，之后用 indexOf 定位章节（名字多时也快）
+                val offsets = IntArray(chapters.size)
+                var acc = 0
+                for ((ci, chap) in chapters.withIndex()) {
+                    offsets[ci] = acc
+                    acc += chap.length
+                }
+                for ((name, hits) in nerNames) {
+                    // ★ zv-fix97：与 autoDetect 同步降权（首窗 3、后续每窗 +1），不再 5×hits 虚高
+                    speakCount[name] = (speakCount[name] ?: 0) + (if (hits == 1) 3 else 3 + (hits - 1))
+                    if (name !in ruleMap) ruleMap[name] = "模型识别（NER）"
+                    // NER 不给章节信息 → 用「全本提及」反推：出现在哪些章节
+                    var from = 0
+                    while (true) {
+                        val i = text.indexOf(name, from)
+                        if (i < 0) break
+                        // 二分定位所属章节
+                        var lo = 0; var hi = offsets.size - 1; var which = 0
+                        while (lo <= hi) {
+                            val mid = (lo + hi) ushr 1
+                            if (offsets[mid] <= i) { which = mid; lo = mid + 1 } else hi = mid - 1
+                        }
+                        chapterSet.getOrPut(name) { HashSet() }.add(which + 1)
+                        from = i + name.length
+                    }
+                }
+                com.mtts.app.util.MttsLog.d("NER", "analyzeWholeBook: ner names=${nerNames.size}, total=${speakCount.size}")
+            } catch (t: Throwable) {
+                com.mtts.app.util.MttsLog.w("NER", "analyzeWholeBook ner err: ${t.message}")
+            }
+        }
+// ★ zv-fix97：别名归并 ——「王明 / 王明正 / 王明教授」是同一个人。
+        //   旧逻辑只在逐块 autoDetectCharacters 内做子串去重，跨块/跨来源（规则 vs NER）不合并。
+        //   做法：以最短（≥2 字）的名字为「核心名」，凡包含该核心名的变体都归入同一组；
+        //   组内以说话次数最高的变体作为展示名（更符合读者认知，如「王明教授」戏份多就用它）。
+        val alias = HashMap<String, String>()          // 变体名 → 核心名
+        val coreOf = LinkedHashMap<String, MutableList<String>>()   // 核心名 → 变体列表
+        for (n in speakCount.keys.sortedBy { it.length }) {
+            if (n.length < 2) continue
+            val core = coreOf.keys.firstOrNull { n.contains(it) }
+            if (core != null) {
+                alias[n] = core
+                coreOf[core]!!.add(n)
+            } else {
+                alias[n] = n
+                coreOf[n] = mutableListOf(n)
+            }
+        }
+        val mergedSpeak = HashMap<String, Int>()
+        val mergedChapters = HashMap<String, MutableSet<Int>>()
+        val mergedRule = HashMap<String, String>()
+        for ((n, cnt) in speakCount) {
+            val core = alias[n] ?: n
+            mergedSpeak[core] = (mergedSpeak[core] ?: 0) + cnt
+            if (mergedRule[core].isNullOrEmpty()) mergedRule[core] = ruleMap[n] ?: ""
+            mergedChapters.getOrPut(core) { HashSet() }.addAll(chapterSet[n] ?: emptySet())
+        }
+        // 展示名：组内说话次数最高的变体（平票取更长者）
+        val displayOf = HashMap<String, String>()
+        for ((core, variants) in coreOf) {
+            var best = core; var bestCnt = -1
+            for (v in variants) {
+                val c = speakCount[v] ?: 0
+                if (c > bestCnt || (c == bestCnt && v.length > best.length)) { best = v; bestCnt = c }
+            }
+            displayOf[core] = best
+        }
+        // 用归并结果替换原始表
+        val speakCount2 = HashMap<String, Int>()
+        val chapterSet2 = HashMap<String, MutableSet<Int>>()
+        val ruleMap2 = HashMap<String, String>()
+        for ((core, cnt) in mergedSpeak) {
+            val disp = displayOf[core] ?: core
+            speakCount2[disp] = cnt
+            chapterSet2[disp] = mergedChapters[core] ?: HashSet()
+            ruleMap2[disp] = mergedRule[core] ?: ""
+        }
+        speakCount.clear(); speakCount.putAll(speakCount2)
+        chapterSet.clear(); chapterSet.putAll(chapterSet2)
+        ruleMap.clear(); ruleMap.putAll(ruleMap2)
+
+        // 全本提及次数（含非对话的旁白提及；变体提及数累加到展示名）
+        for (n in speakCount.keys) {
+            if (n.length < 2) continue
+            var c = 0
+            var from = 0
+            while (true) {
+                val i = text.indexOf(n, from)
+                if (i < 0) break
+                c++; from = i + n.length
+            }
+            mentionCount[n] = c
+        }
+        // 性别/年龄：优先用名称特征，再靠"他/她"在含该名的句子中统计
+        val out = ArrayList<BookCharacterStat>()
+        val allLines = text.split('\n')          // ★ 只切一次（原实现每人切一次 → 全本会非常慢）
+        for ((name, cnt) in speakCount) {
+            val chaptersOf = chapterSet[name] ?: emptySet<Int>()
+            var she = 0; var he = 0
+            for (ln in allLines) {
+                if (ln.contains(name)) {
+                    if (ln.contains('她')) she++
+                    if (ln.contains('他')) he++
+                }
+            }
+            val gender = guessGender(name, she, he)
+            out.add(BookCharacterStat(
+                name = name,
+                gender = gender,
+                rule = ruleMap[name] ?: "",
+                count = cnt,
+                presence = mentionCount[name] ?: cnt,
+                chapters = chaptersOf.size,
+                firstChapter = chaptersOf.minOrNull() ?: 1,
+                lastChapter = chaptersOf.maxOrNull() ?: 1,
+                ageGroup = guessAgeGroupByName(name)
+            ))
+        }
+        // ★ zv-fix97 排序：说话次数 → 全本提及 → 章节数。
+        //   旧版章节数优先是错的：一个只在 1 章内密集说话的主角会被排到几十个
+        //   「每章提一嘴」的龙套后面；说话次数才是角色重要性的第一信号。
+        out.sortWith(compareByDescending<BookCharacterStat> { it.count }
+            .thenByDescending { it.presence }
+            .thenByDescending { it.chapters })
+        // 标注是否已注册
+        val registered = AppPrefs.loadCharacters().associateBy { it.name }
+        return out.map { st ->
+            val c = registered[st.name]
+            st.copy(registered = c != null, group = c?.group ?: "", ageGroup = c?.ageGroup?.ifBlank { st.ageGroup } ?: st.ageGroup)
+        }
+    }
+
+    /** ★ zv-fix94：为「性别 + 年龄段」找一个最匹配的声音分组（无则退化为只看性别） */
+    fun pickVoiceGroupFor(gender: String, ageGroup: String): DialogVoiceGroup? {
+        val groups = AppPrefs.loadVoiceGroups()
+        if (groups.isEmpty()) return null
+        if (ageGroup.isNotBlank()) {
+            groups.firstOrNull { it.gender == gender && it.ageGroup == ageGroup }?.let { return it }
+        }
+        groups.firstOrNull { it.gender == gender }?.let { return it }
+        return groups.firstOrNull { it.name == gender } ?: groups.firstOrNull { it.name == ageGroup }
     }
 
     // ==================== 预览（供 UI 测试） ====================

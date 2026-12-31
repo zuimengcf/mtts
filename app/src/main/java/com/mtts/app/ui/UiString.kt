@@ -54,6 +54,7 @@ fun Context.settingsTitle(item: SettingsItem): String = when (item) {
     SettingsItem.SETTINGS_IO -> "全局设置导入导出"
     SettingsItem.DIALOG_FEATURE -> "对话功能"
     SettingsItem.MODEL_DOWNLOAD -> "Sherpa 模型下载"
+    SettingsItem.SYSTEM_VOICE -> "系统默认音色"
 }
 
 /** 设置项描述资源映射 */
@@ -70,4 +71,5 @@ fun Context.settingsDesc(item: SettingsItem): String = when (item) {
     SettingsItem.SETTINGS_IO -> "除语音包外的全部设置一键导入 / 导出"
     SettingsItem.DIALOG_FEATURE -> "旁白 / 角色 / 声音分组 / 情感"
     SettingsItem.MODEL_DOWNLOAD -> "Matcha / Kokoro / MeloTTS，下载即用"
+    SettingsItem.SYSTEM_VOICE -> "外部 App 经系统 TTS 朗读时（未指定音色）使用的音色"
 }

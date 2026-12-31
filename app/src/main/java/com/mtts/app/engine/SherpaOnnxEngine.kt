@@ -1074,7 +1074,7 @@ class SherpaOnnxEngine : TtsEngine {
         text: String, voice: String,
         speed: Float, volume: Float, pitch: Float
     ): ByteArray {
-        MttsLog.d("Sherpa", "synthesize", mapOf("text" to text.take(20), "voice" to voice))
+        MttsLog.d("Sherpa", "synthesize", mapOf("text" to MttsLog.full(text), "voice" to voice))
         attachIdleReaper()   // ★ 首次使用时启动空闲释放巡查
         val (dir, sid) = resolveVoice(voice)
         val onnx = mainModel(dir) ?: throw RuntimeException("sherpa 模型目录无 .onnx 文件: ${dir.path}")

@@ -33,7 +33,7 @@ object MttsLog {
     private fun tag(sub: String) = "$TAG_PREFIX/$sub"
 
     private fun mirror(level: String, sub: String, msg: String) {
-        try { fileSink?.invoke(level, "mtts/$sub", msg) } catch (_: Throwable) {}
+        try { fileSink?.invoke(level, sub, msg) } catch (_: Throwable) {}
     }
 
     fun v(sub: String, msg: String) { if (ENABLE) { Log.v(tag(sub), msg); mirror("V", sub, msg) } }
@@ -59,6 +59,9 @@ object MttsLog {
         Log.d(tag(sub), sb.toString())
         mirror("D", sub, sb.toString())
     }
+
+    /** 日志用全文：去掉换行，保留完整句子，不截断 */
+    fun full(s: String): String = s.replace("\r", " ").replace("\n", " ")
 
     /** 网络/协议层专用：输出 URL、状态码、耗时 */
     fun http(sub: String, method: String, url: String,

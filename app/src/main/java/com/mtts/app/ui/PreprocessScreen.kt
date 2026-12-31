@@ -1505,7 +1505,10 @@ fun PreprocessDialogContent(vm: MainViewModel) {
                             })
                             Column(Modifier.weight(1f)) {
                                 Text(voice.name.ifBlank { voice.shortName }, style = MaterialTheme.typography.bodyMedium)
-                                Text(voice.shortName, style = MaterialTheme.typography.bodySmall,
+                                Text(if (voice.name.isNotBlank() && voice.name != voice.shortName)
+                                         "${voice.shortName} · ${voice.desc.ifBlank { voice.gender }}"
+                                     else voice.shortName,
+                                     style = MaterialTheme.typography.bodySmall,
                                      color = MaterialTheme.colorScheme.secondary, fontFamily = FontFamily.Monospace)
                             }
                             Spacer(Modifier.width(8.dp))
@@ -1558,7 +1561,9 @@ fun PreprocessDialogContent(vm: MainViewModel) {
                             Text("正则: ${r.regex.ifBlank { "(空)" }}", style = MaterialTheme.typography.bodySmall,
                                  fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.secondary)
                             val eng = EngineRegistry.get(r.engineCode)
-                            Text("→ ${eng?.name ?: r.engineCode.ifBlank { "默认引擎" }} / ${r.voice.ifBlank { "默认音色" }}",
+                            Text("→ ${eng?.name ?: r.engineCode.ifBlank { "默认引擎" }} / " +
+                                        if (r.voice.isBlank()) "默认音色"
+                                        else com.mtts.app.util.TtsVoicesCache.displayWithCode(r.engineCode, r.voice),
                                  style = MaterialTheme.typography.bodySmall,
                                  color = if (r.engineCode.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary)
                             if (r.isAbstract) Text("抽象规则（仅锚点）", style = MaterialTheme.typography.labelSmall,

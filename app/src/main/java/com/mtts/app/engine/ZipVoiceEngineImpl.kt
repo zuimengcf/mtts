@@ -62,7 +62,7 @@ class ZipVoiceEngineImpl : TtsEngine {
         pitch: Float,
     ): ByteArray {
         MttsLog.d(TAG, "synthesize", mapOf(
-            "text" to text.take(20), "voice" to voice, "speed" to speed))
+            "text" to MttsLog.full(text), "voice" to voice, "speed" to speed))
 
         val voiceId = voice.ifBlank {
             CloneVoiceStore.list().firstOrNull()?.voiceId

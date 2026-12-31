@@ -286,12 +286,12 @@ curl -G "http://192.168.1.188:8080/api/v1/synthesize_dialog" \
 ## 7. 读日志
 
 ```
-GET /api/v1/logs[?tab=file|logcat][&n=<行数>][&level=all|error|warn|info|debug]
+GET /api/v1/logs[?tab=file|speech|full|logcat][&n=<行数>][&level=all|error|warn|info|debug]
 ```
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `tab` | `file` | `file` = App 自己落的日志文件；`logcat` = 系统 logcat |
+| `tab` | `file` | `speech` = 朗读日志；`full` = 完整日志（需在设置中开启）；`file` = 完整日志开启时取完整日志，否则取朗读日志；`logcat` = 系统 logcat |
 | `n` | `2000` | 取末尾多少行 |
 | `level` | `all` | 按级别过滤 |
 
@@ -306,7 +306,7 @@ curl "http://192.168.1.188:8080/api/v1/logs?tab=file&n=200&level=error" -H "X-Au
   "level": "all",
   "lines": 8638,
   "bytes": 909440,
-  "log": "21:51:16.543 [D] mtts/mtts/BdTTS: synthesize ok bytes=27840\n..."
+  "log": "21:51:16.543 [D] mtts/BdTTS: synthesize ok bytes=27840\n..."
 }
 ```
 

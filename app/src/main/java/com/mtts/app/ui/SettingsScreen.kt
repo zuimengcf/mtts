@@ -219,6 +219,7 @@ SettingsItem.PREPROCESS -> {
                 }
                 SettingsItem.MODEL_DOWNLOAD -> SherpaModelDownloadContent(vm)
                 SettingsItem.CLONE_VOICE -> CloneVoiceContent(vm)
+                SettingsItem.SYSTEM_VOICE -> SystemVoiceContent(vm)
             }
         }
     }
@@ -764,62 +765,69 @@ private fun LogsContent() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var logText by remember { mutableStateOf("") }
+    // ★ 原始日志（未做任何加工，供分享使用）——分享出去的两份日志必须与磁盘文件逐字一致
+    var rawLogText by remember { mutableStateOf("") }
     var autoRefresh by remember { mutableStateOf(true) }
     // ★ 双通道切换：false=朗读日志（默认），true=完整日志
     var fullMode by remember { mutableStateOf(false) }
     val fullLogEnabled = remember { mutableStateOf(com.mtts.app.util.AppPrefs.isFullLogEnabled()) }
 
-    // 读取当前通道日志（IO 线程）；完整日志倒序显示（最新在上），朗读日志正序交给解析器聚合
+    // 读取当前通道日志（IO 线程）
+    // ★ 统一约定：两条通道写盘内容完全相同（FileLog 不再过滤），
+    //   显示层统一做同一套级别压缩，顺序统一「最新在上」；
+    //   分享则一律写原始文本，保证 speech/full 两种分享件逐行可比。
     fun load() {
         scope.launch {
-            val text = withContext(Dispatchers.IO) {
-                val raw = if (fullMode) com.mtts.app.util.FileLog.readTodayFull(ctx)
-                          else com.mtts.app.util.FileLog.readTodaySpeech(ctx)
-                if (fullMode) {
-                    // 完整日志：纯文本倒序（最新在最上）
-                    formatSpeechLog(raw.trim().lines().reversed().joinToString("\n"), fullMode)
-                } else {
-                    // 朗读日志：正序文本，parseSpeechEntries 内部聚合后再倒序（最新在最上）
-                    formatSpeechLog(raw.trim(), fullMode)
-                }
+            val raw = withContext(Dispatchers.IO) {
+                if (fullMode) com.mtts.app.util.FileLog.readTodayFull(ctx)
+                else com.mtts.app.util.FileLog.readTodaySpeech(ctx)
+            }.trim()
+            rawLogText = raw
+            logText = if (fullMode) {
+                // 完整日志：纯文本，最新在上
+                formatSpeechLog(raw.lines().reversed().joinToString("\n"))
+            } else {
+                // 朗读日志：正序交给解析器聚合（其内部再倒序）
+                formatSpeechLog(raw)
             }
-            logText = text
         }
     }
 
-    LaunchedEffect(Unit) { load() }
     LaunchedEffect(fullMode) { load() }
 
-    // 自动刷新：每 2 秒拉取一次（完整日志倒序，朗读日志正序聚合）
+    // 自动刷新：每 2 秒拉取一次（与 load() 走同一套统一逻辑）
     LaunchedEffect(autoRefresh, fullMode) {
         while (autoRefresh) {
             delay(2000)
             scope.launch {
-                val text = withContext(Dispatchers.IO) {
-                    val raw = if (fullMode) com.mtts.app.util.FileLog.readTodayFull(ctx)
-                              else com.mtts.app.util.FileLog.readTodaySpeech(ctx)
-                    if (fullMode) {
-                        formatSpeechLog(raw.trim().lines().reversed().joinToString("\n"), fullMode)
-                    } else {
-                        formatSpeechLog(raw.trim(), fullMode)
-                    }
-                }
-                logText = text
+                val raw = withContext(Dispatchers.IO) {
+                    if (fullMode) com.mtts.app.util.FileLog.readTodayFull(ctx)
+                    else com.mtts.app.util.FileLog.readTodaySpeech(ctx)
+                }.trim()
+                rawLogText = raw
+                logText = if (fullMode) formatSpeechLog(raw.lines().reversed().joinToString("\n"))
+                          else formatSpeechLog(raw)
             }
         }
     }
 
     // ★ 分享：写入 cacheDir/shared_logs/ 临时文件，经 FileProvider 以文件方式系统分享
     fun shareCurrent() {
-        if (logText.isBlank()) return
-        try {
+        // ★ 分享磁盘上的原始日志文件（完整内容），而不是界面只读尾部后的 rawLogText；
+        //   分享前先 flush，确保最后一批日志已落盘。
+        scope.launch {
+            try {
+            val source = withContext(Dispatchers.IO) {
+                com.mtts.app.util.FileLog.flush()
+                com.mtts.app.util.FileLog.todayLogFile(ctx, fullMode)
+                    .takeIf { it.exists() && it.length() > 0 }
+            } ?: return@launch
             val dir = File(ctx.cacheDir, "shared_logs").apply { mkdirs() }
-            // 先清掉旧的临时分享文件
             dir.listFiles()?.forEach { it.delete() }
             val name = if (fullMode) "mtts-full-${SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())}.log"
                        else "mtts-speech-${SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())}.log"
             val f = File(dir, name)
-            f.writeText(logText)
+            withContext(Dispatchers.IO) { source.copyTo(f, overwrite = true) }
             val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
@@ -828,7 +836,8 @@ private fun LogsContent() {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             ctx.startActivity(Intent.createChooser(intent, "分享日志"))
-        } catch (_: Throwable) {}
+            } catch (_: Throwable) {}
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -873,6 +882,11 @@ private fun LogsContent() {
                         onCheckedChange = { on ->
                             fullLogEnabled.value = on
                             com.mtts.app.util.AppPrefs.setFullLogEnabled(on)
+                            // ★ 立刻失效 FileLog 的 1 秒开关缓存，否则切换瞬间的日志
+                            //   仍按旧值分流（丢行 / 多写一行）
+                            com.mtts.app.util.FileLog.invalidateFullLogCache()
+                            com.mtts.app.util.MttsLog.i("Log", if (on) "完整日志已开启" else "完整日志已关闭")
+                            load()
                         }
                     )
                 }
@@ -915,6 +929,7 @@ private fun LogsContent() {
                     scope.launch {
                         withContext(Dispatchers.IO) { com.mtts.app.util.FileLog.clearAll(ctx) }
                         logText = ""
+                        rawLogText = ""
                     }
                 },
                 modifier = Modifier.weight(1f)
@@ -1036,6 +1051,15 @@ private fun parseSpeechEntries(text: String): List<SpeechEntry> {
     val textRe = Regex("""text="((?:[^"\\]|\\.)*)" """.trimEnd())
     val bytesRe = Regex("""bytes=(\d+)""")
     val durRe = Regex("""dur=(\d+)ms""")
+    // ★ HTTP 网关请求入口行（I 级）：
+    //   18:54:01.652 [I] mtts/mtts/HttpServer: HTTP synthesize [microsoft] voice=xx speed=.. volume=.. pitch=.. text=全文
+    val lvlPrefix = "(?:\\s*(?:\\[[DIWEV]\\]|ℹ|⚠|✗|·)\\s*)?"
+    val httpRe = Regex("""^(\d{2}:\d{2}:\d{2}\.\d{3})""" + lvlPrefix + """(?:mtts/)*HttpServer:\s*HTTP synthesize \[([\w.\-]+)\]\s+voice=(\S*).*?text=(.*)$""")
+    // ★ 对话朗读：line[i] synth {role=.., engine=.., voice=.., text=全文} —— 每行一张卡
+    //   18:54:01.662 [D] mtts/mtts/Dialog: line[0] synth  {role=角色1, engine=microsoft, voice=zh-CN-YunxiNeural, text=你好}
+    val dialogRe = Regex("""^(\d{2}:\d{2}:\d{2}\.\d{3})""" + lvlPrefix + """(?:mtts/)*Dialog:\s*line\[(\d+)\]\s*synth\s+\{role=([^,]*),\s*engine=([^,]*),\s*voice=([^,]*),\s*text=(.*)\}$""")
+    // ★ 对话朗读：line[i] 预读完成 耗时=..ms 音频=..ms ratio=..
+    val dialogDoneRe = Regex("""^(\d{2}:\d{2}:\d{2}\.\d{3})""" + lvlPrefix + """(?:mtts/)*Dialog:\s*line\[(\d+)\]\s*预读完成\s+耗时=(\d+)ms\s+音频=(\d+)ms""")
 
     /** 反转义日志文本（\\ → \，\" → "） */
     fun unescapeLog(s: String): String {
@@ -1055,6 +1079,8 @@ private fun parseSpeechEntries(text: String): List<SpeechEntry> {
     var startIdx = -1
     var segAdded = false
     var lastSegIdx = -1
+    // 对话朗读：line 序号 → 对应卡片下标（预读完成行回填耗时用）
+    val dialogCard = HashMap<Int, Int>()
 
     for (raw in text.lines()) {
         val line = raw.trim()
@@ -1125,6 +1151,45 @@ private fun parseSpeechEntries(text: String): List<SpeechEntry> {
             continue
         }
 
+        // ★ HTTP 网关请求入口行 → 独立卡片（主行=请求全文）
+        val hm = httpRe.find(line)
+        if (hm != null) {
+            val (time, eng, httpVoice, httpText) = hm.destructured
+            val fields = mutableListOf(time, "HTTP", eng)
+            if (httpVoice.isNotBlank() && httpVoice != "auto") fields.add(httpVoice)
+            out.add(Acc(seq++, httpText.trim(), fields, false))
+            startIdx = out.size - 1
+            segAdded = false
+            lastSegIdx = -1
+            continue
+        }
+
+        // ★ 对话朗读：line[i] synth → 每行一张卡（主行=该行台词全文）
+        val dm = dialogRe.find(line)
+        if (dm != null) {
+            val (dTime, dIdx, dRole, dEng, dVoice, dText) = dm.destructured
+            val fields = mutableListOf(dTime, dRole.trim(), dEng.trim())
+            if (dVoice.isNotBlank()) fields.add(dVoice.trim())
+            out.add(Acc(seq++, dText.trim(), fields, false))
+            dialogCard[dIdx.toInt()] = out.size - 1
+            // 后续的引擎行（MsEmbed 等）归到这张卡，而不是 HTTP 卡
+            startIdx = out.size - 1
+            segAdded = false
+            lastSegIdx = -1
+            continue
+        }
+
+        // ★ 对话朗读：line[i] 预读完成 → 追加合成耗时到对应 line 卡片
+        val dd = dialogDoneRe.find(line)
+        if (dd != null) {
+            val (_, dIdx, costMs, audioMs) = dd.destructured
+            val target = dialogCard[dIdx.toInt()] ?: -1
+            if (target in out.indices) {
+                out[target].fields.add("合成 ${costMs}ms  音频 ${audioMs}ms")
+            }
+            continue
+        }
+
         // 非请求行（BGM/STOP 等）→ 追加到最后一张卡（seg 卡优先，否则 start 卡）
         if (line.contains("bgm player") || line.contains("STOP") || line.contains("onDestroy") || line.contains("onCreate")) {
             val tag = when {
@@ -1151,14 +1216,16 @@ private fun parseSpeechEntries(text: String): List<SpeechEntry> {
  *  - 去掉时间戳前的 "[D]/[I]/[W] mtts/" 冗余前缀（保留时间与级别色块）
  *  - 引擎内部的段级调试行（seg[...]、synthesize result 等纯 D 级已在写入侧过滤，这里再做一层兜底）
  */
-private fun formatSpeechLog(text: String, fullMode: Boolean): String {
-    if (fullMode) return text
+private fun formatSpeechLog(text: String): String {
+    // ★ 两条通道（朗读/完整）使用完全相同的显示加工：
+    //   之前 full 分支直接 return 原文（[D] mtts/mtts/...），speech 分支压缩成 ℹ/·，
+    //   导致用户在界面上看到的是两套格式。现在统一压缩，原文只用于分享。
     return text.lines().mapNotNull { line ->
         val trimmed = line.trim()
         if (trimmed.isEmpty()) return@mapNotNull null
-        // 兜底过滤（写入侧已过滤大部分）：引擎内部细节行不出现在朗读日志
-        if (trimmed.contains("MsEmbed") || trimmed.contains("Sougou") ||
-            trimmed.contains("BdTTS") || trimmed.contains("Sherpa")) return@mapNotNull null
+        // ★ 不再过滤引擎行：写入侧（FileLog.isSpeechLog）已按白名单筛选，
+        //   MsEmbed/Sougou/BdTTS/Sherpa 的 synthesize / synthesize result 现在是朗读日志的
+        //   核心内容（parseSpeechEntries 靠它补音色与完成信息），在这里砍掉会导致卡片空白。
         // 压缩级别前缀：[I] → ℹ  [W] → ⚠  [E] → ✗  [D] → ·
         // 同时压缩 MttsLog 冗余的 "mtts/mtts/" 标签前缀 → 只留 "Tts:" 等短标签
         val compact = trimmed
@@ -1356,6 +1423,7 @@ private fun HttpServerContent(vm: MainViewModel) {
 }
 
 private fun settingsItemIcon(item: SettingsItem): ImageVector = when (item) {
+    SettingsItem.SYSTEM_VOICE -> Icons.Default.RecordVoiceOver
     SettingsItem.ABOUT -> Icons.Default.Info
     SettingsItem.ENGINES -> Icons.Default.Build
     SettingsItem.VOICE_PACKS -> Icons.Default.List
@@ -2625,4 +2693,109 @@ private fun AddSfxKeywordDialog(names: List<String>, onDismiss: () -> Unit, onCo
         },
         dismissButton = { AppOutlinedButton(text = "取消", onClick = onDismiss) }
     )
+}
+
+/**
+ * 系统默认音色设置。
+ *
+ * 外部阅读器经系统 TTS 朗读且未指定音色时，框架走 onGetDefaultVoiceNameFor / 空 voiceName 兜底，
+ * 之前固定落在 microsoft 引擎首音色（云希）。此处让用户显式指定；选「自动」恢复旧行为。
+ */
+@Composable
+private fun SystemVoiceContent(vm: MainViewModel) {
+    val ctx = LocalContext.current
+    val settings by vm.settings.collectAsState()
+    var selected by remember {
+        mutableStateOf(com.mtts.app.util.AppPrefs.getSystemDefaultVoice())
+    }
+    var savedTip by remember { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
+    ) {
+        AppSectionTitle("系统默认音色")
+        Spacer(Modifier.height(8.dp))
+        Card(
+            Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            shape = MaterialTheme.shapes.large
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Text("说明", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "外部 App（阅读器等）通过系统 TTS 朗读、且自己没有指定音色时，使用的默认音色。\n" +
+                        "「自动」= 按语言匹配引擎音色列表首个（历史上即微软·云希）。\n" +
+                        "显式指定后，即使请求语言不同也会使用所选音色。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Card(
+            Modifier.fillMaxWidth().clickable {
+                selected = ""
+                com.mtts.app.util.AppPrefs.setSystemDefaultVoice("")
+                savedTip = true
+            },
+            colors = CardDefaults.cardColors(
+                containerColor = if (selected.isBlank()) MaterialTheme.colorScheme.primaryContainer
+                                 else MaterialTheme.colorScheme.surface
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            shape = MaterialTheme.shapes.large
+        ) {
+            Column(Modifier.padding(12.dp)) {
+                Text("自动（跟随语言匹配）", style = MaterialTheme.typography.bodyLarge)
+                Text("引擎音色列表中语言匹配的首个音色",
+                     style = MaterialTheme.typography.bodySmall,
+                     color = MaterialTheme.colorScheme.secondary)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        settings.engines.forEach { engine ->
+            val vs = remember(engine.code) {
+                runCatching {
+                    com.mtts.app.util.TtsVoicesCache.get(engine)
+                }.getOrDefault(emptyList())
+            }
+            if (vs.isEmpty()) return@forEach
+            AppSectionTitle(engine.name)
+            vs.forEach { v ->
+                val full = "${engine.code}:${v.shortName}"
+                Card(
+                    Modifier.fillMaxWidth().clickable {
+                        selected = full
+                        com.mtts.app.util.AppPrefs.setSystemDefaultVoice(full)
+                        savedTip = true
+                    },
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (selected == full) MaterialTheme.colorScheme.primaryContainer
+                                         else MaterialTheme.colorScheme.surface
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    shape = MaterialTheme.shapes.large
+                ) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(v.name.ifBlank { v.shortName }, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            (if (v.name.isNotBlank() && v.name != v.shortName) "${v.shortName}  ·  " else "") +
+                                (v.desc.ifBlank { "" }) +
+                                (if (v.locale.isNotBlank()) "  ·  ${v.locale}" else ""),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary)
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+            }
+        }
+        if (savedTip) {
+            Spacer(Modifier.height(8.dp))
+            Text("已保存。部分阅读器需停止重新朗读后生效。", color = MaterialTheme.colorScheme.primary,
+                 style = MaterialTheme.typography.bodySmall)
+        }
+    }
 }

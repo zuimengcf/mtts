@@ -37,4 +37,28 @@ object TtsVoicesCache {
     fun clear() {
         map = HashMap()
     }
+
+    /**
+     * ★ 人类可读的音色名：把裸 shortName（如 bdetts 的 4-1751866218143222）解析成
+     * 语音包里的中文名（如「曼波」），找不到就退回 shortName。
+     *
+     * 仅用于 UI 显示，不参与路由（路由仍然用 engineCode:shortName）。
+     */
+    fun readableName(engineCode: String, shortName: String): String {
+        if (shortName.isBlank()) return shortName
+        val e = com.mtts.app.engine.EngineRegistry.get(engineCode) ?: return shortName
+        val v = runCatching { get(e) }.getOrDefault(emptyList())
+            .firstOrNull { it.shortName == shortName }
+        val nm = v?.name?.takeIf { it.isNotBlank() }
+        return if (nm != null && nm != shortName) nm else shortName
+    }
+
+    /**
+     * 「中文名（shortName）」形式，用于需要同时看出显示名与技术 ID 的场合。
+     * 若引擎内的名称缺失或与 shortName 相同，只显示 shortName，不产生「A（A）」的重复。
+     */
+    fun displayWithCode(engineCode: String, shortName: String): String {
+        val readable = readableName(engineCode, shortName)
+        return if (readable != shortName) "$readable（$shortName）" else shortName
+    }
 }

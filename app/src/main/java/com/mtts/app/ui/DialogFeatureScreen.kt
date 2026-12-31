@@ -1,8 +1,11 @@
 package com.mtts.app.ui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -87,7 +91,6 @@ import com.mtts.app.util.DialogFeature
 import com.mtts.app.util.DialogNarrator
 import com.mtts.app.util.DialogSeg
 import com.mtts.app.util.DialogVoiceGroup
-import com.mtts.app.util.DetectedRole
 import com.mtts.app.util.HIGH_FREQ_THRESHOLD
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -98,7 +101,8 @@ enum class DialogFeaturePage(val label: String) {
     NARRATOR("旁白"),
     CHARACTER("角色"),
     VOICE_GROUP("声音分组"),
-    EMOTION("情感")
+    EMOTION("情感"),
+    WHOLE_BOOK("全本分析")     // ★ zv-fix94：全本人物分析
 }
 
 /** 收集某引擎的全部音色（供发声人多选列表） */
@@ -372,6 +376,20 @@ fun DialogFeatureHome(vm: MainViewModel) {
                 onClick = { vm.openDialogFeaturePage(DialogFeaturePage.EMOTION) }
             )
         }
+        // ★ zv-fix94：全本人物分析
+        Card(
+            Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            shape = MaterialTheme.shapes.large
+        ) {
+            SettingsRowItem(
+                icon = Icons.Default.AudioFile,
+                title = "全本分析",
+                desc = "导入整本小说，按章节统计全部人物（性别 / 年龄段 / 章节跨度）并批量注册",
+                onClick = { vm.openDialogFeaturePage(DialogFeaturePage.WHOLE_BOOK) }
+            )
+        }
     }
 }
 
@@ -383,6 +401,7 @@ fun DialogFeaturePageContent(vm: MainViewModel, page: DialogFeaturePage) {
         DialogFeaturePage.CHARACTER -> CharacterContent(vm)
         DialogFeaturePage.VOICE_GROUP -> VoiceGroupContent(vm)
         DialogFeaturePage.EMOTION -> EmotionContent(vm)
+        DialogFeaturePage.WHOLE_BOOK -> WholeBookContent(vm)   // ★ zv-fix94
     }
 }
 
@@ -426,9 +445,14 @@ fun NarratorContent(vm: MainViewModel) {
                         Text("旁白${i + 1}", style = MaterialTheme.typography.labelSmall,
                              color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(56.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(n.voice.ifBlank { "未选" }, style = MaterialTheme.typography.bodyMedium)
-                            Text(eng?.name ?: n.engineCode, style = MaterialTheme.typography.bodySmall,
-                                 color = MaterialTheme.colorScheme.secondary)
+                            Text(
+                                if (n.voice.isBlank()) "未选"
+                                else com.mtts.app.util.TtsVoicesCache.readableName(n.engineCode, n.voice),
+                                style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                (eng?.name ?: n.engineCode) + if (n.voice.isNotBlank()) " · ${n.voice}" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary)
                         }
                         IconButton(onClick = { save(narrators.filterIndexed { j, _ -> j != i }) }) {
                             Icon(Icons.Default.Delete, "删除", tint = MaterialTheme.colorScheme.error)
@@ -490,11 +514,13 @@ fun NarratorContent(vm: MainViewModel) {
 // ==================== 声音分组 ====================
 
 /** 声音分组页：按类型组织音色 */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun VoiceGroupContent(vm: MainViewModel) {
     var groups by remember { mutableStateOf(AppPrefs.loadVoiceGroups()) }
     var newName by remember { mutableStateOf("") }
     var newGender by remember { mutableStateOf("女") }
+    var newAge by remember { mutableStateOf("") }      // ★ zv-fix94：新增分组的年龄段
     var expandedIdx by remember { mutableStateOf(-1) }       // 展开的分组索引
     var expandedEng by remember { mutableStateOf<String?>(null) }  // 展开的引擎卡（null=全部收起）
     var allVoices by remember { mutableStateOf(emptyList<Pair<TtsEngine, List<Voice>>>()) }
@@ -543,41 +569,71 @@ fun VoiceGroupContent(vm: MainViewModel) {
                 }
                 groups.forEachIndexed { i, g ->
                     val expanded = expandedIdx == i
-                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(g.name, style = MaterialTheme.typography.bodyMedium,
+                    // ★ zv-fix98e：严格两行布局 —— 第1行=身份（徽标+名+箭头），第2行=属性（胶囊组+删除）
+                    Column(Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                        .clickable { expandedIdx = if (expanded) -1 else i }
+                        .animateContentSize()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        // ── 第1行：身份区 ──
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.size(34.dp).clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(g.name.take(1), style = MaterialTheme.typography.titleSmall,
                                      color = MaterialTheme.colorScheme.primary)
-                                Spacer(Modifier.width(6.dp))
-                                Text("· ${g.gender}", style = MaterialTheme.typography.bodySmall,
-                                     color = MaterialTheme.colorScheme.secondary)
-                                if (g.voices.isNotEmpty()) {
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("· ${g.voices.size} 个音色", style = MaterialTheme.typography.labelSmall,
-                                         color = MaterialTheme.colorScheme.primary)
-                                } else {
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("· 未绑定（自动）", style = MaterialTheme.typography.labelSmall,
-                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
                             }
-                        }
-                        IconButton(onClick = {
-                            expandedIdx = if (expanded) -1 else i
-                        }) {
+                            Spacer(Modifier.width(10.dp))
+                            Text(g.name, style = MaterialTheme.typography.titleMedium,
+                                 color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
                             Icon(
                                 if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                if (expanded) "收起" else "绑定音色",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                null, tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        IconButton(onClick = {
-                            val updated = groups.filterIndexed { j, _ -> j != i }
-                            expandedIdx = -1
-                            save(updated)
-                        }) {
-                            Icon(Icons.Default.Delete, "删除", tint = MaterialTheme.colorScheme.error)
+                        // ── 第2行：属性区（仅展开前显示，展开后由详情区接管）──
+                        if (!expanded) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                // 类型胶囊（性别·年龄）
+                                Text(
+                                    g.gender + if (g.ageGroup.isNotBlank()) "·${g.ageGroup}" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                // 音色数徽章
+                                Text(
+                                    if (g.voices.isNotEmpty()) "${g.voices.size} 音色" else "自动",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (g.voices.isNotEmpty()) MaterialTheme.colorScheme.onPrimary
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(
+                                            if (g.voices.isNotEmpty()) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.surfaceVariant
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                                Spacer(Modifier.weight(1f))
+                                IconButton(onClick = {
+                                    val updated = groups.filterIndexed { j, _ -> j != i }
+                                    expandedIdx = -1
+                                    save(updated)
+                                }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Default.Delete, "删除",
+                                         tint = MaterialTheme.colorScheme.error.copy(alpha = 0.6f),
+                                         modifier = Modifier.size(16.dp))
+                                }
+                            }
                         }
                     }
                     if (expanded) {
@@ -656,7 +712,7 @@ fun VoiceGroupContent(vm: MainViewModel) {
             }
         }
         item {
-            SectionCard(title = "新增分组", subtitle = "输入分组名并选择类型（创建后仍可在上方单独绑定音色）") {
+            SectionCard(title = "新增分组", subtitle = "输入分组名并选择类型与年龄段（创建后仍可在上方单独绑定音色）") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = newName, onValueChange = { newName = it },
@@ -665,12 +721,32 @@ fun VoiceGroupContent(vm: MainViewModel) {
                     Spacer(Modifier.width(8.dp))
                 }
                 Spacer(Modifier.height(8.dp))
+                // 性别
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("女", "男", "老", "少").forEach { gen ->
+                    listOf("女", "男").forEach { gen ->
                         FilterChip(
                             selected = newGender == gen,
                             onClick = { newGender = gen },
                             label = { Text(gen) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                // ★ zv-fix94：年龄段
+                Text("年龄段（可选）", style = MaterialTheme.typography.labelMedium,
+                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(2.dp))
+                // ★ zv-fix98h：FlowRow 换行 —— 普通 Row 里 5 个 chip 在窄屏被挤压变形
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
+                ) {
+                    com.mtts.app.util.AGE_GROUPS.forEach { a ->
+                        FilterChip(
+                            selected = newAge == a,
+                            onClick = { newAge = if (newAge == a) "" else a },
+                            label = { Text(a) }
                         )
                     }
                 }
@@ -680,12 +756,47 @@ fun VoiceGroupContent(vm: MainViewModel) {
                     onClick = {
                         val name = newName.trim()
                         if (name.isNotEmpty() && groups.none { it.name == name }) {
-                            save(groups + DialogVoiceGroup(name, newGender))
-                            newName = ""
+                            save(groups + DialogVoiceGroup(name, newGender, ageGroup = newAge))
+                            newName = ""; newAge = ""
                         }
                     },
                     modifier = Modifier.fillMaxWidth(), icon = Icons.Default.Add
                 )
+            }
+        }
+        // ★ zv-fix94：从详细预设创建声音分组
+        item {
+            SectionCard(
+                title = "从预设创建",
+                subtitle = "按「性别 × 年龄段 × 用途」给出的详细预设，一键建组。同名分组已存在时跳过；建好后到上方展开绑定具体音色。"
+            ) {
+                com.mtts.app.util.DialogFeature.VOICE_GROUP_PRESETS.forEach { p ->
+                    val exists = groups.any { it.name == p.name }
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(p.name, style = MaterialTheme.typography.bodyMedium,
+                                     color = if (exists) MaterialTheme.colorScheme.onSurfaceVariant
+                                             else MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(6.dp))
+                                Text("· ${p.gender} · ${p.ageGroup}",
+                                     style = MaterialTheme.typography.labelSmall,
+                                     color = MaterialTheme.colorScheme.secondary)
+                            }
+                            Text(p.hint, style = MaterialTheme.typography.labelSmall,
+                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (exists) {
+                            Text("已建", style = MaterialTheme.typography.labelSmall,
+                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            TextButton(onClick = {
+                                save(groups + DialogVoiceGroup(p.name, p.gender, ageGroup = p.ageGroup))
+                            }) { Text("创建") }
+                        }
+                    }
+                }
             }
         }
     }
@@ -694,6 +805,7 @@ fun VoiceGroupContent(vm: MainViewModel) {
 // ==================== 角色 ====================
 
 /** 角色页：识别说话人 → 分配固定音色（从分组装载/手动指定） */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun CharacterContent(vm: MainViewModel) {
     var characters by remember { mutableStateOf(AppPrefs.loadCharacters()) }
@@ -701,18 +813,37 @@ fun CharacterContent(vm: MainViewModel) {
     var allVoices by remember { mutableStateOf(emptyList<Pair<TtsEngine, List<Voice>>>()) }
     var editingIdx by remember { mutableStateOf(-1) }
     var editing by remember { mutableStateOf<DialogCharacter?>(null) }
-    // 自动识别角色
-    var detectOpen by remember { mutableStateOf(false) }
-    var detectText by remember { mutableStateOf("") }
-    var detected by remember { mutableStateOf<List<DetectedRole>>(emptyList()) }
-    var detectMsg by remember { mutableStateOf("") }
-    // 识别结果勾选状态（index -> 是否勾选）
-    var checkedIdx by remember { mutableStateOf(setOf<Int>()) }
     // 抽象角色（朗读积累中，未注册）
     var abstractRoles by remember { mutableStateOf(AppPrefs.loadAbstractRoles()) }
-    // 识别进行中（jieba 首次加载词典较慢，避免主线程阻塞 → ANR）
-    var detectLoading by remember { mutableStateOf(false) }
+    var filterCategory by remember { mutableStateOf("") }
+    // ★ zv-fix98：折叠的分组名集合 —— 默认全部收起（收纳性：点开分组才见卡片列表）
+    var collapsedGroups by remember {
+        mutableStateOf((AppPrefs.loadVoiceGroups().map { it.name } + listOf("未分组")).toSet())
+    }
+    // ★ zv-fix98：临时角色区（未满5次）展开开关，默认折叠
+    var tempOpen by remember { mutableStateOf(false) }
+    // ★ zv-fix98：回到页面时重读 —— 朗读期间满5次自动转正 / 新积累的临时角色能即时出现
+    //   （旧版只在进入页面读一次，朗读中注册的正式角色在列表上永远不出现 → 用户以为「5次激活没成功」）
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                characters = AppPrefs.loadCharacters()
+                abstractRoles = AppPrefs.loadAbstractRoles()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+    // ★ zv-fix95：批量把「未分组」归入某个分组的输入
+    var bulkCat by remember { mutableStateOf("") }
+    // ★ zv-fix94：过期相关
+    var expireDays by remember { mutableStateOf(AppPrefs.getCharExpireDays()) }
+    var autoExpire by remember { mutableStateOf(AppPrefs.isCharAutoExpireEnabled()) }
+    var showExpired by remember { mutableStateOf(false) }
+    var expiredMsg by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    val nowMs = remember { System.currentTimeMillis() }
 
     LaunchedEffect(Unit) { allVoices = collectEngineVoices() }
 
@@ -731,263 +862,356 @@ fun CharacterContent(vm: MainViewModel) {
                 title = "角色（说话人）",
                 subtitle = "配置说话人：名字 + 所属声音分组。朗读时识别说话人并分配对应音色，稳定不变。角色分【自动分配】（朗读满${HIGH_FREQ_THRESHOLD}次注册，按分组自动装载音色）与【手动分配】（手动指定固定音色）。"
             ) {
+                // ★ zv-fix98f：「新增角色」提到卡片最上方（原在列表底部，要翻到底才能点到）
+                AppPrimaryButton(
+                    text = "新增角色",
+                    onClick = {
+                        editingIdx = -1
+                        editing = DialogCharacter(name = "新角色", group = groups.firstOrNull()?.name ?: "女", manual = false)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    icon = Icons.Default.Add
+                )
+                Spacer(Modifier.height(10.dp))
                 if (characters.isEmpty()) {
-                    Text("暂无正式角色。朗读时新说话人会先积累为抽象角色（满${HIGH_FREQ_THRESHOLD}次自动注册），也可点击下方「自动识别角色」批量生成。",
+                    Text("暂无正式角色。朗读时新说话人会先积累为抽象角色（满${HIGH_FREQ_THRESHOLD}次自动注册）；批量识别请到「全本分析」页。",
                          style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(8.dp))
                 }
+                // ↑ ★ zv-fix96 修复：上面这个 `}` 原本被错放在分组筛选块之后，
+                //   导致「有角色时」筛选 chips 与「未分组归入」整块不渲染（zv-fix95 重排括号留下的）。
+// ★ zv-fix96：分组统一 —— 筛选走【声音分组】（角色的 group），不再有「人物分组」概念
+                val allCategories = (groups.map { it.name } + characters.map { it.group.trim() })
+                    .filter { it.isNotEmpty() }.distinct().sorted()
+                if (allCategories.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("分组：", style = MaterialTheme.typography.labelMedium,
+                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(4.dp))
+                        FilterChip(selected = filterCategory.isEmpty(), onClick = { filterCategory = "" },
+                                   label = { Text("全部") })
+                        allCategories.forEach { cat ->
+                            Spacer(Modifier.width(4.dp))
+                            FilterChip(selected = filterCategory == cat,
+                                       onClick = { filterCategory = if (filterCategory == cat) "" else cat },
+                                       label = { Text(cat) })
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                }
+                // ★ zv-fix95：把「未分组」的一键归到某个分组（修复老数据全是平铺的情况）
+                val ungroupedCount = characters.count { it.group.trim().isEmpty() }
+                if (ungroupedCount > 0) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = bulkCat, onValueChange = { bulkCat = it },
+                            label = { Text("分组名（选已有分组或新建，如 少女）") }, singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        TextButton(onClick = {
+                            val c = bulkCat.trim()
+                            if (c.isNotEmpty()) {
+                                // 若该分组不存在，顺带创建一个（保证分组 / 角色同源）
+                                if (groups.none { it.name == c }) {
+                                    val newGroups = groups + DialogVoiceGroup(c, "女")
+                                    groups = newGroups
+                                    AppPrefs.saveVoiceGroups(newGroups)
+                                }
+                                save(characters.map {
+                                    if (it.group.trim().isEmpty()) it.copy(group = c) else it
+                                })
+                                expiredMsg = "已把 $ungroupedCount 个未分组角色归到「$c」。"
+                            }
+                        }, enabled = bulkCat.isNotBlank()) { Text("归入") }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                }
+                // ★ zv-fix94：过期判定开关 + 批量清理
+                // ★ zv-fix98g：横向滚动 —— 4 个 chip + 标签在窄屏溢出，「不过期」被裁没了
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("过期天数", style = MaterialTheme.typography.labelMedium,
+                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(6.dp))
+                    listOf(7, 30, 90, 0).forEach { d ->
+                        FilterChip(selected = expireDays == d, onClick = {
+                            expireDays = d
+                            AppPrefs.setCharExpireDays(d)
+                        }, label = { Text(if (d == 0) "不过期" else "${d}天") })
+                        Spacer(Modifier.width(4.dp))
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = autoExpire, onCheckedChange = {
+                        autoExpire = it
+                        AppPrefs.setCharAutoExpireEnabled(it)
+                    })
+                    Spacer(Modifier.width(6.dp))
+                    Text("朗读时自动把过期角色折叠到「已过期」区",
+                         style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                }
+                if (expiredMsg.isNotBlank()) {
+                    Text(expiredMsg, style = MaterialTheme.typography.bodySmall,
+                         color = MaterialTheme.colorScheme.primary)
+                }
+                // 已过期的角色（按上次使用时间折叠；关闭自动折叠时全部当正常显示）
+                val expiredList = if (autoExpire) characters.filter { AppPrefs.isCharacterExpired(it, nowMs) }
+                                  else emptyList()
+                val activeList = if (autoExpire) characters.filterNot { AppPrefs.isCharacterExpired(it, nowMs) }
+                                 else characters
                 // ★ 只显示未屏蔽的角色；被屏蔽的收纳到底部折叠区
-                characters.forEachIndexed { i, c ->
-                    Card(
-                        Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                        ),
-                        shape = MaterialTheme.shapes.medium
-                    ) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(c.name, style = MaterialTheme.typography.bodyLarge)
-                                    Spacer(Modifier.width(6.dp))
+                val visibleList = if (filterCategory.isBlank()) activeList
+                                  else activeList.filter { it.group.trim() == filterCategory }
+                // ★ zv-fix96：角色按【声音分组】分区收纳（与声音分组页同一套）
+                val grouped = visibleList.groupBy { it.group.trim().ifBlank { "未分组" } }
+                val groupOrder = grouped.keys.sortedWith(
+                    compareBy<String> { it == "未分组" }.thenBy { it })
+                groupOrder.forEach { gname ->
+                    val listInGroup = grouped[gname] ?: emptyList()
+                    val collapsed = gname in collapsedGroups
+                    // ★ zv-fix98e：两行分组头 —— 第1行=身份（徽标+名+箭头），第2行=统计（人数胶囊）
+                    Column(Modifier.fillMaxWidth().padding(top = 8.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.07f))
+                        .clickable {
+                            collapsedGroups = if (collapsed) collapsedGroups - gname
+                                              else collapsedGroups + gname
+                        }
+                        .animateContentSize()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.size(34.dp).clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(gname.take(1), style = MaterialTheme.typography.titleSmall,
+                                     color = MaterialTheme.colorScheme.primary)
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Text(gname, style = MaterialTheme.typography.titleMedium,
+                                 color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                            // ★ zv-fix98g：人数徽章回归第一行（箭头左侧），不再藏到第二行
+                            Text(
+                                "${listInGroup.size} 人",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                if (collapsed) Icons.AutoMirrored.Filled.KeyboardArrowRight
+                                else Icons.Default.KeyboardArrowDown,
+                                null, tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+// ★ zv-fix95：分组折叠时不渲染该组卡片。
+                    //   注意：不能用 return@forEach —— Composable lambda 内的非局部返回会触发
+                    //   Compose 编译器 IR lowering 内部错误（Non-mapped local declaration），必须用 if 包裹。
+                    if (!collapsed) {
+                    listInGroup.forEach { c ->
+                        val i = characters.indexOf(c)
+                        Card(
+                            Modifier.fillMaxWidth().padding(start = 6.dp, top = 4.dp, bottom = 4.dp)
+                                .animateContentSize(),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            ),
+                            shape = MaterialTheme.shapes.medium
+                        ) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                // ★ 左侧角色首字圆徽（性别色）
+                                Box(
+                                    Modifier.size(36.dp).clip(CircleShape)
+                                        .background(
+                                            if (c.ageGroup.contains("女") || c.group.contains("女"))
+                                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.22f)
+                                            else MaterialTheme.colorScheme.secondary.copy(alpha = 0.22f)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Text(
-                                        if (c.manual) "手动" else "自动",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (c.manual) MaterialTheme.colorScheme.primary
-                                                else MaterialTheme.colorScheme.secondary
+                                        c.name.take(1),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (c.ageGroup.contains("女") || c.group.contains("女"))
+                                            MaterialTheme.colorScheme.tertiary
+                                        else MaterialTheme.colorScheme.secondary
                                     )
                                 }
-                                val eng = if (c.engineCode.isNotBlank()) EngineRegistry.get(c.engineCode) else null
-                                Text(
-                                    if (c.voice.isNotBlank()) "固定：${eng?.name ?: c.engineCode} / ${c.voice}"
-                                    else "分组：${c.group.ifBlank { "未分组" }}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.secondary
-                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(c.name, style = MaterialTheme.typography.bodyLarge)
+                                        Spacer(Modifier.width(6.dp))
+                                        // 手动/自动 标签胶囊
+                                        Text(
+                                            if (c.manual) "手动" else "自动",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (c.manual) MaterialTheme.colorScheme.primary
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(
+                                                    (if (c.manual) MaterialTheme.colorScheme.primary
+                                                     else MaterialTheme.colorScheme.onSurfaceVariant)
+                                                        .copy(alpha = 0.12f)
+                                                )
+                                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                                        )
+                                        if (c.ageGroup.isNotBlank()) {
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(c.ageGroup, style = MaterialTheme.typography.labelSmall,
+                                                 color = MaterialTheme.colorScheme.secondary)
+                                        }
+                                    }
+                                    val eng = if (c.engineCode.isNotBlank()) EngineRegistry.get(c.engineCode) else null
+                                    Text(
+                                        if (c.voice.isNotBlank())
+                                            "${eng?.name ?: c.engineCode} · " +
+                                                com.mtts.app.util.TtsVoicesCache.displayWithCode(c.engineCode, c.voice)
+                                        else "跟随分组「${c.group.ifBlank { "未分组" }}」音色",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(onClick = { editingIdx = i; editing = c }) { Text("编辑") }
+                                TextButton(onClick = {
+                                    // 删除角色时同步清掉抽象计数，防止朗读时残留计数导致角色自动复活
+                                    com.mtts.app.util.AppPrefs.removeAbstractRole(c.name)
+                                    save(characters.filterIndexed { j, _ -> j != i })
+                                }) {
+                                    Text("删除", color = MaterialTheme.colorScheme.error)
+                                }
                             }
-                            TextButton(onClick = { editingIdx = i; editing = c }) { Text("编辑") }
-TextButton(onClick = {
-                                // 删除角色时同步清掉抽象计数，防止朗读时残留计数导致角色自动复活
-                                com.mtts.app.util.AppPrefs.removeAbstractRole(c.name)
-                                save(characters.filterIndexed { j, _ -> j != i })
-                             }) {
-                                Text("删除", color = MaterialTheme.colorScheme.error)
-                             }
+                        }
+                    }
+                    }   // ← if (!collapsed)
+                }
+                // ★ zv-fix94：已过期折叠区
+                if (expiredList.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { showExpired = !showExpired }) {
+                            Text(if (showExpired) "收起已过期（${expiredList.size}）" else "展开已过期（${expiredList.size}）",
+                                 color = MaterialTheme.colorScheme.error)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = {
+                            val n = AppPrefs.purgeExpiredCharacters()
+                            for (c in expiredList) AppPrefs.removeAbstractRole(c.name)
+                            characters = AppPrefs.loadCharacters()
+                            expiredMsg = "已删除 $n 个过期角色。"
+                        }) { Text("清除过期角色", color = MaterialTheme.colorScheme.error) }
+                    }
+                    if (showExpired) {
+                        expiredList.forEach { c ->
+                            val i = characters.indexOf(c)
+                            Card(
+                                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+                                ),
+                                shape = MaterialTheme.shapes.medium
+                            ) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(c.name, style = MaterialTheme.typography.bodyMedium)
+                                        val days = AppPrefs.daysSinceUsed(c, nowMs)
+                                        Text("已 ${days} 天未朗读", style = MaterialTheme.typography.labelSmall,
+                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    TextButton(onClick = {
+                                        AppPrefs.refreshCharacter(c.name)
+                                        characters = AppPrefs.loadCharacters()
+                                        expiredMsg = "已刷新「${c.name}」的使用时间。"
+                                    }) { Text("刷新") }
+                                    TextButton(onClick = {
+                                        AppPrefs.removeAbstractRole(c.name)
+                                        save(characters.filterIndexed { j, _ -> j != i })
+                                        expiredMsg = "已删除 ${c.name}。"
+                                    }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                                }
+                            }
                         }
                     }
                 }
-                // 抽象角色（朗读积累中）
+// ★ zv-fix98：临时角色区（未满5次的朗读积累）—— 默认折叠收纳，防止无效角色刷屏
                 if (abstractRoles.isNotEmpty()) {
                     Spacer(Modifier.height(4.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Spacer(Modifier.height(4.dp))
-Text("抽象角色（朗读积累中，满${HIGH_FREQ_THRESHOLD}次自动注册）",
-                         style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-abstractRoles.forEach { r ->
-                          Row(Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                              verticalAlignment = Alignment.CenterVertically) {
-                              Text("${r.name}（${r.gender}）", Modifier.weight(1f),
-                                   style = MaterialTheme.typography.bodySmall)
-                              Text("${r.count}/${HIGH_FREQ_THRESHOLD}", style = MaterialTheme.typography.labelSmall,
-                                   color = if (r.count >= HIGH_FREQ_THRESHOLD) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary)
-                              // 删除抽象角色（清掉累计计数，杜绝该说话人因残留计数再自动注册）
-                              IconButton(onClick = {
-                                  com.mtts.app.util.AppPrefs.removeAbstractRole(r.name)
-                                  abstractRoles = abstractRoles.filterNot { it.name == r.name }
-                              }) {
-                                  Icon(Icons.Default.Delete, "删除", tint = MaterialTheme.colorScheme.error)
-                              }
-                        }
-                     }
-                }
-                TextButton(onClick = {
-                    editingIdx = -1
-                    editing = DialogCharacter(name = "新角色", group = groups.firstOrNull()?.name ?: "女", manual = false)
-                }) {
-                    Icon(Icons.Default.Add, null, tint = MaterialTheme.colorScheme.primary)
-                    Text(" 新增角色")
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 6.dp))
-                TextButton(onClick = { detectOpen = true }) {
-                    Icon(Icons.Default.People, null, tint = MaterialTheme.colorScheme.primary)
-                    Text(" 自动识别角色（粘贴小说文本）")
-                }
-            }
-        }
-    }
-
-    // 自动识别角色对话框
-    if (detectOpen) {
-        // 状态：无结果=「开始识别」；有结果=「加入角色」（单按钮状态切换）
-        val hasResult = detected.isNotEmpty()
-        val mainBtnText = when {
-            detectLoading -> "识别中…"
-            hasResult -> "加入角色"
-            else -> "开始识别"
-        }
-
-        // 主按钮动作：无结果=开始识别；有结果=加入勾选角色
-        fun detectAction() {
-            if (detectLoading) return                       // 识别中，忽略
-            if (hasResult) {
-                // 加入勾选的角色（只添加勾选的，不重复添加已有角色）
-                val toAdd = detected.filterIndexed { i, _ -> i in checkedIdx }
-                if (toAdd.isEmpty()) {
-                    detectMsg = "未勾选任何角色（可点「全选」或勾选具体角色）"
-                    return
-                }
-                // ★ 子串感知去重：已有「苍宫」+ 新识别「苍宫月」→ 视为同一人，不再重复添加。
-                //   规则：新名与任一已有角色名互为子串（长度差 ≥1，短名 ≥2 字，长名 ≤4 字）→ 跳过。
-                val existing = characters.map { it.name }.filter { it.isNotBlank() }
-                fun isDuplicate(newName: String): Boolean {
-                    if (existing.contains(newName)) return true
-                    return existing.any { e ->
-                        (e.length < newName.length && newName.length <= 4 && newName.contains(e) && e.length >= 2) ||
-                        (newName.length < e.length && e.length <= 4 && e.contains(newName) && newName.length >= 2)
+                    Row(Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.07f))
+                        .clickable { tempOpen = !tempOpen }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            if (tempOpen) Icons.Default.KeyboardArrowDown
+                            else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            null, tint = MaterialTheme.colorScheme.secondary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("临时角色",
+                             style = MaterialTheme.typography.labelLarge,
+                             color = MaterialTheme.colorScheme.onSurface)
+                        Spacer(Modifier.width(8.dp))
+                        Text("${abstractRoles.size}",
+                             style = MaterialTheme.typography.labelSmall,
+                             color = MaterialTheme.colorScheme.onSecondaryContainer,
+                             modifier = Modifier
+                                 .clip(RoundedCornerShape(50))
+                                 .background(MaterialTheme.colorScheme.secondaryContainer)
+                                 .padding(horizontal = 8.dp, vertical = 2.dp))
+                        Spacer(Modifier.weight(1f))
+                        Text("未满${HIGH_FREQ_THRESHOLD}次自动收录", style = MaterialTheme.typography.labelSmall,
+                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = {
+                            abstractRoles.forEach { com.mtts.app.util.AppPrefs.removeAbstractRole(it.name) }
+                            abstractRoles = emptyList()
+                        }) { Text("清空", color = MaterialTheme.colorScheme.error) }
                     }
-                }
-                val newOnes = toAdd.filter { it.name.isNotBlank() && !isDuplicate(it.name) }
-                    .map { DialogCharacter(name = it.name, group = it.gender, manual = false) }
-                val dupNames = toAdd.map { it.name }.filterNot { newOnes.any { n -> n.name == it } }
-                save(characters + newOnes)
-                // 清掉已添加的，保留未勾选的供再次选择
-                detected = detected.filterIndexed { i, _ -> i !in checkedIdx }
-                checkedIdx = detected.mapIndexedNotNull { i, d ->
-                    if (d.count >= HIGH_FREQ_THRESHOLD) i else null
-                }.toSet()
-                detectMsg = "已加入 ${newOnes.size} 个角色" +
-                    (if (dupNames.isNotEmpty()) "，跳过 ${dupNames.size} 个重复（${dupNames.joinToString("、")}）" else "") +
-                    "，剩余 ${detected.size} 个未添加"
-                return
-            }
-            // 首次点击：开始识别
-            if (detectText.isBlank()) {
-                detectMsg = "请先粘贴一段含对话的小说文本。"
-                return
-            }
-            // ★ 后台执行：jieba 首次加载词典 ~2MB（应用启动已后台预热），
-            //   仍在 Dispatchers.IO 跑，保证不阻塞主线程（曾因此 ANR）
-            detectLoading = true
-            scope.launch {
-                try {
-                    val result = withContext(Dispatchers.IO) {
-                        DialogFeature.autoDetectCharacters(detectText)
-                    }
-                    detected = result
-                    // ★ 只默认勾选高频项（出现 ≥10 次，与朗读积累注册阈值统一），
-                    //   低频项多为误判/短语，留待用户手动勾选
-                    checkedIdx = result.mapIndexedNotNull { i, d ->
-                        if (d.count >= HIGH_FREQ_THRESHOLD) i else null
-                    }.toSet()
-                    detectMsg = if (result.isEmpty()) "未识别到说话人，请确认文本含「XX说/问/道」句式。"
-                                else "识别到 ${checkedIdx.size}/${result.size} 个角色（默认只勾选出现≥${HIGH_FREQ_THRESHOLD}次的高频项），点「加入角色」添加勾选的。"
-                } catch (e: Throwable) {
-                    detectMsg = "识别失败：${e.message}"
-                } finally {
-                    detectLoading = false
-                }
-            }
-        }
-
-        AlertDialog(
-            onDismissRequest = { detectOpen = false },
-            title = { Text("自动识别角色") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("粘贴一段含对话的小说文本，自动识别「XX说/问/道」的说话人。识别后勾选需要的角色，再点「加入角色」批量添加。",
-                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedTextField(
-                        value = detectText, onValueChange = { detectText = it },
-                        label = { Text("小说文本") }, minLines = 5, maxLines = 8,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    // ★ NER 模型状态（一眼看出加载成败；懒加载：首次识别时才自动加载）
-                    val nerState = com.mtts.app.util.NerOnnx.loadState
-                    val nerErr = com.mtts.app.util.NerOnnx.loadError
-                    val nerMs = com.mtts.app.util.NerOnnx.loadMs
-                    val nerOk = com.mtts.app.util.NerOnnx.isReady
-                    Text(
-                        when {
-                            nerOk -> "模型识别：已就绪（${nerMs}ms）"
-                            nerState == "失败" -> "模型识别：加载失败（${nerErr ?: "未知原因"}），将只用规则识别"
-                            nerState == "加载中…" -> "模型识别：加载中…"
-                            nerState.startsWith("已释放") -> "模型识别：已释放（识别时自动重新加载）"
-                            else -> "模型识别：未加载（识别时自动加载，空闲 2 分钟自动释放）"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (nerOk) MaterialTheme.colorScheme.primary
-                                else if (nerState == "失败") MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (detectMsg.isNotBlank()) {
-                        Text(detectMsg, style = MaterialTheme.typography.bodySmall,
-                             color = if (detected.isEmpty() && !hasResult) MaterialTheme.colorScheme.error
-                                     else MaterialTheme.colorScheme.primary)
-                    }
-                    // 批量操作：全选 / 全不选 / 只留高频
-                    if (detected.isNotEmpty()) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { checkedIdx = detected.indices.toSet() },
-                                       modifier = Modifier.weight(1f)) { Text("全选") }
-                            TextButton(onClick = { checkedIdx = emptySet() },
-                                       modifier = Modifier.weight(1f)) { Text("全不选") }
-                            TextButton(onClick = {
-                                // 只勾选出现 ≥10 次的高频角色（误判多为低频短语）
-                                checkedIdx = detected.mapIndexedNotNull { i, d ->
-                                    if (d.count >= HIGH_FREQ_THRESHOLD) i else null
-                                }.toSet()
-                            }, modifier = Modifier.weight(1f)) { Text("只留高频(≥${HIGH_FREQ_THRESHOLD}次)") }
-                        }
-                    }
-                    // 识别结果列表：勾选 + 人名 + 命中规则 + 出现次数（权重）
-                    detected.forEachIndexed { i, d ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = i in checkedIdx,
-                                onCheckedChange = {
-                                    checkedIdx = if (i in checkedIdx) checkedIdx - i else checkedIdx + i
-                                }
-                            )
-                            Column(Modifier.weight(1f)) {
-                                Text(detected[i].name, style = MaterialTheme.typography.bodyLarge,
-                                     color = MaterialTheme.colorScheme.onSurface)
-                                Text("命中：${detected[i].rule} · 出现 ${detected[i].count} 次",
-                                     style = MaterialTheme.typography.bodySmall,
+                    if (tempOpen) {
+                        abstractRoles.forEach { r ->
+                            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text("${r.name}（${r.gender}）", Modifier.weight(1f),
+                                     style = MaterialTheme.typography.bodySmall)
+                                // n/5 进度点
+                                Text("${r.count}/${HIGH_FREQ_THRESHOLD}",
+                                     style = MaterialTheme.typography.labelSmall,
                                      color = MaterialTheme.colorScheme.secondary)
-                            }
-                            IconButton(onClick = {
-                                detected = detected.filterIndexed { j, _ -> j != i }
-                                checkedIdx = checkedIdx.mapNotNull { if (it == i) null else if (it > i) it - 1 else it }.toSet()
-                            }) {
-                                Icon(Icons.Default.Delete, "删除", tint = MaterialTheme.colorScheme.error)
-                            }
-                        }
+                                Spacer(Modifier.width(8.dp))
+                                // 迷你进度条
+                                Box(Modifier.size(width = 48.dp, height = 5.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)) {
+                                    Box(Modifier.fillMaxWidth(r.count.toFloat() / HIGH_FREQ_THRESHOLD)
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(MaterialTheme.colorScheme.secondary))
+                                }
+                                IconButton(onClick = {
+                                    com.mtts.app.util.AppPrefs.removeAbstractRole(r.name)
+                                    abstractRoles = abstractRoles.filterNot { it.name == r.name }
+                                }) {
+                                    Icon(Icons.Default.Delete, "删除", tint = MaterialTheme.colorScheme.error)
+                                }
+                          }
+                       }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { detectAction() }, enabled = !detectLoading) {
-                    if (detectLoading) {
-                        Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                    }
-                    Text(mainBtnText)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    detectOpen = false
-                    detected = emptyList()
-                    checkedIdx = emptySet()
-                    detectMsg = ""
-                    detectText = ""
-                }) { Text("关闭") }
             }
-        )
+        }
     }
-
     // 角色编辑对话框
     editing?.let { cur ->
         var name by remember { mutableStateOf(cur.name) }
@@ -995,6 +1219,8 @@ abstractRoles.forEach { r ->
         var engineCode by remember { mutableStateOf(cur.engineCode) }
         var voice by remember { mutableStateOf(cur.voice) }
         var useFixed by remember { mutableStateOf(cur.voice.isNotBlank() || cur.engineCode.isNotBlank()) }
+        // ★ zv-fix94：年龄段（★ zv-fix96 起不再有「人物分组」，分组即上方所选的声音分组）
+        var ageGroup by remember { mutableStateOf(cur.ageGroup) }
         // 手动指定音色时：当前展开的引擎卡（默认收；编辑已有固定音色时默认展开该引擎）
         var fixedExpandedEng by remember { mutableStateOf(if (useFixed) { engineCode } else null) }
 
@@ -1006,13 +1232,28 @@ abstractRoles.forEach { r ->
                     OutlinedTextField(value = name, onValueChange = { name = it },
                         label = { Text("角色名（如 莉可 / 苍宫月）") }, singleLine = true,
                         modifier = Modifier.fillMaxWidth())
-                    // 选择声音分组
+                    // 选择声音分组（★ zv-fix96：分组只有这一套，角色就归在哪个声音分组里）
                     Text("声音分组", style = MaterialTheme.typography.titleSmall)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         (groups.ifEmpty { listOf(DialogVoiceGroup("女", "女"), DialogVoiceGroup("男", "男"), DialogVoiceGroup("老", "老"), DialogVoiceGroup("少", "少")) })
                             .forEach { g ->
                                 FilterChip(selected = group == g.name, onClick = { group = g.name }, label = { Text(g.name) })
                             }
+                    }
+                    // ★ zv-fix94：年龄段
+                    Text("年龄段", style = MaterialTheme.typography.titleSmall)
+                    // ★ zv-fix98h：FlowRow 换行（同新增分组处）
+                    FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp)
+                    ) {
+                        com.mtts.app.util.AGE_GROUPS.forEach { a ->
+                            FilterChip(selected = ageGroup == a,
+                                       onClick = { ageGroup = if (ageGroup == a) "" else a },
+                                       label = { Text(a) })
+                        }
                     }
                     // 手动指定固定音色 开关（打开后该角色转为「手动分配」；关闭=自动分配按分组装载）
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1072,14 +1313,20 @@ abstractRoles.forEach { r ->
             },
             confirmButton = {
                 TextButton(onClick = {
+                    // ★ zv-fix94：保留上次使用字段（编辑不应把过期统计清零）
+                    val keep = if (editingIdx >= 0) characters.getOrNull(editingIdx) else null
+                    val base = DialogCharacter(
+                        name = name.trim().ifBlank { "未命名" }, group = group,
+                        ageGroup = ageGroup,
+                        lastUsedAt = keep?.lastUsedAt ?: cur.lastUsedAt,
+                        useCount = keep?.useCount ?: cur.useCount)
                     val fixedNew = if (useFixed) {
                         // 手动指定固定音色 → 标记为「手动分配」（此后用户对该角色就是手动管理）
                         val engCode = engineCode.ifBlank { allVoices.firstOrNull()?.first?.code ?: "microsoft" }
-                        DialogCharacter(name = name.trim().ifBlank { "未命名" }, group = group,
-                            engineCode = engCode, voice = voice, manual = true)
+                        base.copy(engineCode = engCode, voice = voice, manual = true)
                     } else {
                         // 仅选分组 → 保持「自动分配」（按分组自动装载音色）
-                        DialogCharacter(name = name.trim().ifBlank { "未命名" }, group = group, manual = false)
+                        base.copy(manual = false)
                     }
                     val updated = if (editingIdx == -1) characters + fixedNew
                                   else characters.mapIndexed { i, c -> if (i == editingIdx) fixedNew else c }

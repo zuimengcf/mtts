@@ -215,6 +215,57 @@ object SherpaModelDownload {
                 "csukuangfj/vits-melo-tts-zh_en/tokens.txt" to "tokens.txt",
                 "csukuangfj/vits-melo-tts-zh_en/lexicon.txt" to "lexicon.txt"
             )
+        ),
+        // ★★ zv-fix99：mili-tts 离线神经语音（4.5M 参数 · 单音色 4.82MiB · Apache-2.0 可商用）
+        //   模型是 GGUF，推理走 libmili_jni.so；落盘到 voice/mili/（rootKind="mili"）。
+        //   三个声音 + 一个神经多音字前端（可选，装了更准），合计约 16MB。
+        ModelItem(
+            id = "mili-suqing",
+            label = "mili 苏晴（女声）",
+            desc = "24000Hz · 离线神经语音 4.5M 参数 · Apache-2.0 · 4.82MiB",
+            family = "mili",
+            files = emptyList(),
+            verify = listOf("mili-tts-zh-suqing-q8_0.gguf"),
+            hfFiles = listOf(
+                "kevinzhow/mili-tts/mili-tts-zh/mili-tts-zh-suqing-q8_0.gguf" to "mili-tts-zh-suqing-q8_0.gguf"
+            ),
+            rootKind = "mili"
+        ),
+        ModelItem(
+            id = "mili-linxi",
+            label = "mili 林溪（女声）",
+            desc = "24000Hz · 离线神经语音 4.5M 参数 · Apache-2.0 · 4.82MiB",
+            family = "mili",
+            files = emptyList(),
+            verify = listOf("mili-tts-zh-linxi-q8_0.gguf"),
+            hfFiles = listOf(
+                "kevinzhow/mili-tts/mili-tts-zh/mili-tts-zh-linxi-q8_0.gguf" to "mili-tts-zh-linxi-q8_0.gguf"
+            ),
+            rootKind = "mili"
+        ),
+        ModelItem(
+            id = "mili-luchuan",
+            label = "mili 陆川（男声）",
+            desc = "24000Hz · 离线神经语音 4.5M 参数 · Apache-2.0 · 4.82MiB",
+            family = "mili",
+            files = emptyList(),
+            verify = listOf("mili-tts-zh-luchuan-q8_0.gguf"),
+            hfFiles = listOf(
+                "kevinzhow/mili-tts/mili-tts-zh/mili-tts-zh-luchuan-q8_0.gguf" to "mili-tts-zh-luchuan-q8_0.gguf"
+            ),
+            rootKind = "mili"
+        ),
+        ModelItem(
+            id = "mili-yomi-zh",
+            label = "mili 多音字前端（推荐）",
+            desc = "2.86MiB · 神经多音字/停顿预测，多音字正确率 93.7%→98.5%",
+            family = "mili",
+            files = emptyList(),
+            verify = listOf("mili-yomi-zh-q8_0.gguf"),
+            hfFiles = listOf(
+                "kevinzhow/mili-tts/mili-yomi-zh/mili-yomi-zh-q8_0.gguf" to "mili-yomi-zh-q8_0.gguf"
+            ),
+            rootKind = "mili"
         )
     )
 
@@ -255,6 +306,11 @@ object SherpaModelDownload {
                 ?: File(ctx.getExternalFilesDir(null), "zipvoice/asr")
             return File(root, item.id)
         }
+        // ★ zv-fix99：mili 模型直接落 voice/mili/（MiliEngine 扫描该目录下的 *.gguf，不再分子目录）
+        if (item.rootKind == "mili") {
+            return VoicePackageManager.externalEngineDir("mili")
+                ?: File(ctx.getExternalFilesDir(null), "voice/mili")
+        }
         val root = VoicePackageManager.externalEngineDir("sherpa")
             ?: File(ctx.getExternalFilesDir(null), "voice/sherpa")
         return File(root, item.id)
@@ -292,6 +348,11 @@ object SherpaModelDownload {
     /** 已安装模型体积（MB） */
     fun installedSizeMB(ctx: Context, item: ModelItem): String {
         val dir = targetDir(ctx, item)
+        // ★ zv-fix99：mili 多条目共用 voice/mili 目录，只统计本条目的 gguf，避免显示成全家桶大小
+        if (item.rootKind == "mili") {
+            val bytes = item.verify.sumOf { n -> File(dir, n).let { if (it.isFile) it.length() else 0L } }
+            return String.format(java.util.Locale.ROOT, "%.1f MB", bytes / 1024.0 / 1024.0)
+        }
         val bytes = if (dir.isDirectory) dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } else 0L
         return String.format(java.util.Locale.ROOT, "%.0f MB", bytes / 1024.0 / 1024.0)
     }
@@ -301,6 +362,17 @@ object SherpaModelDownload {
         // ZipVoice 先把可能占用的引擎释放掉，否则文件被 ORT 句柄占着删不干净
         if (item.family == "zipvoice") {
             try { ZipVoiceEngine.release() } catch (_: Throwable) {}
+        }
+        // ★ zv-fix99：mili 多个条目共用 voice/mili 目录，只删自己的文件，不能整目录删
+        if (item.rootKind == "mili") {
+            try { MiliEngineNative.release() } catch (_: Throwable) {}
+            val dir = targetDir(ctx, item)
+            var ok = true
+            for (name in item.verify) {
+                val f = File(dir, name)
+                if (f.isFile && !f.delete()) ok = false
+            }
+            return ok
         }
         return targetDir(ctx, item).deleteRecursively()
     }
@@ -509,7 +581,9 @@ if (!installFromHf(ctx, item, dir, onProgress)) {
         val missing = item.verify.filter { !File(dir, it).isFile }
         if (missing.isNotEmpty()) {
             MttsLog.d("SherpaDl", "verify failed, rollback model=${item.id} missing=${missing.joinToString()}")
-            dir.deleteRecursively()
+            // ★ zv-fix99：mili 多条目共用 voice/mili 目录，回滚只能删自己的文件
+            if (item.rootKind == "mili") item.verify.forEach { File(dir, it).delete() }
+            else dir.deleteRecursively()
             throw RuntimeException("模型文件缺失，已回滚：${missing.joinToString()}")
         }
         MttsLog.d("SherpaDl", "install ok model=${item.id} dir=${dir.path}")

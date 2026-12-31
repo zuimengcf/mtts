@@ -33,7 +33,9 @@ object EngineRegistry {
         "sougou" to { OfflineSougouEngine() },
         "bdetts" to { OfflineBaiduEngine() },
         "sherpa" to { SherpaOnnxEngine() },
-        "zipvoice" to { ZipVoiceEngineImpl() }
+        "zipvoice" to { ZipVoiceEngineImpl() },
+        // ★ zv-fix99：mili-tts 离线神经语音（voice/mili 下有 gguf 即注册）
+        "mili" to { MiliEngine() }
     )
 
     /** 注册一个引擎（同名覆盖） */

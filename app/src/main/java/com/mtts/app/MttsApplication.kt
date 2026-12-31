@@ -45,11 +45,31 @@ class MttsApplication : Application() {
             try { AppPrefs.ensureBuiltinSfxImported() } catch (t: Throwable) {
                 MttsLog.w("App", "builtin sfx import failed: ${t.message}")
             }
+            // ★ zv-fix98k：反向屏蔽词增量迁移（新增条目补进老用户清单）
+            try { AppPrefs.migrateSfxBlockedWordsAdditions() } catch (t: Throwable) {
+                MttsLog.w("App", "blocked words migrate failed: ${t.message}")
+            }
             MttsLog.d("App", "voice assets unpacked")
         }.apply {
             name = "voice-unpack"
             isDaemon = true
         }.start()
+
+        // ★ zv-fix89：BGM 转码缓存预热。磁盘缓存命中 → 毫秒级（mmap + 页预热）；
+        //   未命中 → 一次性全量解码 + 转码落盘（之后永久复用）。放 App 启动后台线程，
+        //   第一个 TTS 请求到来时 BGM 源已就绪，首句即可混入背景音。
+        if (com.mtts.app.util.AppPrefs.isBgmEnabled()) {
+            Thread {
+                try {
+                    val p = com.mtts.app.util.AppPrefs.getBgmPath()
+                    if (p.isNotBlank()) {
+                        com.mtts.app.util.SoundEffectManager.warmupBgm(this, p)
+                    }
+                } catch (t: Throwable) {
+                    MttsLog.w("App", "bgm preload failed: ${t.message}")
+                }
+            }.apply { name = "bgm-preload"; isDaemon = true }.start()
+        }
 
         // 预注册引擎
         EngineRegistry.init()
@@ -138,6 +158,25 @@ class MttsApplication : Application() {
             }
         }.apply {
             name = "sherpa-warmup"
+            isDaemon = true
+        }.start()
+
+        // ★ zv-fix99：后台预热 mili-tts（GGUF ~7MB，第一次要读盘+建 tokenizer；加载很快但仍提前）
+        Thread {
+            try {
+                val eng = EngineRegistry.get("mili")
+                if (eng != null && eng.status == com.mtts.app.engine.EngineStatus.READY) {
+                    val t0 = System.currentTimeMillis()
+                    eng.warmUpAsync()
+                    MttsLog.d("App", "mili warmup triggered (${System.currentTimeMillis() - t0}ms)")
+                } else {
+                    MttsLog.d("App", "mili engine not ready, skip warmup")
+                }
+            } catch (t: Throwable) {
+                MttsLog.w("App", "mili warmup failed: ${t.message}")
+            }
+        }.apply {
+            name = "mili-warmup"
             isDaemon = true
         }.start()
 

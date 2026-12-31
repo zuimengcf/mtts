@@ -1,0 +1,96 @@
+name: Build mili-jni (Android arm64)
+
+on:
+  push:
+    paths:
+      - "mili-jni/**"
+      - ".github/workflows/mili-jni.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust 1.97.1
+        uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          targets: aarch64-linux-android
+
+      - name: Set up Android NDK
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+          add-to-path: false
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Fetch chibi_tts_flutter
+        run: |
+          git clone --depth 1 https://github.com/kevinzhow/chibi_tts_flutter.git third_party/chibi_tts_flutter
+          # 它的 rust-toolchain.toml 列了一堆 iOS/Windows target，CI 上不要
+          rm -f third_party/chibi_tts_flutter/rust/rust-toolchain.toml
+
+      - name: Drop mili_jni crate into the chibi workspace
+        run: |
+          cp -r mili-jni third_party/chibi_tts_flutter/rust/mili_jni
+          python3 tools/patch_chibi_workspace.py third_party/chibi_tts_flutter/rust/Cargo.toml
+          grep -n 'mili_jni' third_party/chibi_tts_flutter/rust/Cargo.toml
+
+      - name: Build libmili_jni.so (arm64-v8a)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          cd third_party/chibi_tts_flutter/rust
+          cargo ndk -t arm64-v8a -o out build --release -p mili_jni
+          find out -type f | sort
+
+      - name: Copy .so into app jniLibs
+        run: |
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cp third_party/chibi_tts_flutter/rust/out/arm64-v8a/libmili_jni.so app/src/main/jniLibs/arm64-v8a/libmili_jni.so
+          ls -l app/src/main/jniLibs/arm64-v8a/
+
+      - name: Upload .so artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libmili_jni-arm64-v8a
+          path: app/src/main/jniLibs/arm64-v8a/libmili_jni.so
+
+      # ── 同一 job 直接编带 mili 的 release APK（复用 build.yml 的签名流程） ──
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore signing keystores and lineage from secrets
+        run: |
+          mkdir -p keystore
+          echo "${{ secrets.MTTS_KEYSTORE_BASE64 }}" | base64 -d > keystore/zuimeng.jks
+          echo "${{ secrets.MTTS_OLD_KEYSTORE_BASE64 }}" | base64 -d > keystore/zuimeng-old.jks
+          echo "${{ secrets.MTTS_LINEAGE_BASE64 }}" | base64 -d > lineage.bin
+          ls -l keystore/zuimeng.jks keystore/zuimeng-old.jks lineage.bin
+
+      - name: Build release APK
+        run: |
+          export MTTS_STORE_FILE="$GITHUB_WORKSPACE/keystore/zuimeng.jks"
+          export MTTS_STORE_PASSWORD="${{ secrets.MTTS_STORE_PASSWORD }}"
+          export MTTS_KEY_ALIAS="${{ secrets.MTTS_KEY_ALIAS }}"
+          export MTTS_KEY_PASSWORD="${{ secrets.MTTS_KEY_PASSWORD }}"
+          gradle :app:assembleRelease --no-daemon
+
+      - name: Upload release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: mtts-release-mili
+          path: app/build/outputs/apk/release/app-release.apk

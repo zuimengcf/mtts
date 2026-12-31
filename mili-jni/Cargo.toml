@@ -1,0 +1,21 @@
+[package]
+name = "mili_jni"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "mili_jni"
+crate-type = ["cdylib"]
+
+[dependencies]
+# ★ 这个 crate 在 CI 里会被整体拷到 chibi_tts_flutter/rust/mili_jni 下编译，
+#   作为其 workspace 的一个成员；因此用相对路径 ".." 指向 chibi_tts_ffi 的包根。
+jni = "0.21"
+chibi_tts_ffi = { path = ".." }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = "symbols"

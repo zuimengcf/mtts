@@ -190,6 +190,9 @@ object LocalHttpServer {
                     if (engine.isBlank() || text.isBlank()) {
                         sendJson(socket, 400, mapOf("error" to "缺少 engine/text 参数")); return
                     }
+                    // ★ 请求入口日志（I 级，朗读日志/完整日志均可见）：含全文，不截断
+                    MttsLog.i("HttpServer", "HTTP synthesize [$engine] voice=${params["voice"].orEmpty().ifBlank { "auto" }} " +
+                        "speed=${params["speed"] ?: "1.0"} volume=${params["volume"] ?: "1.0"} pitch=${params["pitch"] ?: "0.0"} text=${MttsLog.full(text)}")
                     synthesize(socket, engine, text, params["voice"].orEmpty(),
                         params["speed"]?.toFloatOrNull() ?: 1.0f,
                         params["volume"]?.toFloatOrNull() ?: 1.0f,
@@ -311,7 +314,7 @@ object LocalHttpServer {
                     segMeta.add(mapOf(
                         "speaker" to (seg.speaker.ifBlank { if (seg.isSpeech) "对白" else "旁白" }),
                         "engine" to eng.code, "voice" to segVoice,
-                        "text" to clean.take(30), "bytes" to audio.size))
+                        "text" to MttsLog.full(clean), "bytes" to audio.size))
                 }
             }
             if (out.size() == 0) { sendJson(socket, 500, mapOf("error" to "合成结果为空")); return }
@@ -345,6 +348,7 @@ object LocalHttpServer {
         return when (engine.code.lowercase()) {
             "sougou" -> 16000
             "microsoft", "sherpa" -> OUTPUT_SAMPLE_RATE
+            "mili" -> OUTPUT_SAMPLE_RATE   // ★ zv-fix99：mili 固定 24kHz
             "bdetts" -> selectedRate ?: 16000
             else -> selectedRate ?: voices.firstOrNull()?.sampleRate?.takeIf { it > 0 } ?: OUTPUT_SAMPLE_RATE
         }
@@ -393,6 +397,8 @@ object LocalHttpServer {
             val n = params["n"]?.toIntOrNull() ?: 2000
             val level = params["level"] ?: "all"   // all / error / warn / info / debug
             val raw: String = when (source) {
+                "speech" -> FileLog.readTodaySpeech(ctx)
+                "full" -> FileLog.readTodayFull(ctx)
                 "logcat" -> FileLog.captureLogcat(ctx)
                 "logcat-raw" -> {
                     val p = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "time"))

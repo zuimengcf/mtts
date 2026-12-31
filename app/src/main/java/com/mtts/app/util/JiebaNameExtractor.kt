@@ -1,54 +1,22 @@
 package com.mtts.app.util
 
-import com.huaban.analysis.jieba.JiebaSegmenter
-import com.huaban.analysis.jieba.SegToken
-
 /**
- * 说话人识别分词封装 —— 基于 jieba-analysis（Maven com.huaban:jieba-analysis:1.0.2）。
+ * 说话人识别净化封装 —— 纯规则实现（已移除 jieba-analysis 依赖）。
  *
- * 利用 jieba 的词典 + HMM 把候选片段切成词，从中提取"像人名"的部分：
- *  - "莉可忽然说" → 分词 [莉可][忽然][说] → 人名 "莉可"
- *  - "苍宫月说道：「…」" → 分词 [苍宫月][说道] → 人名 "苍宫月"
- *  - "没有回头道" → 分词 [没有][回头][道] → 无名词 → 丢弃
+ * 从候选片段提取"像人名"的部分：
+ *  - "莉可忽然说" → 剥离动词/修饰词 → 人名 "莉可"
+ *  - "苍宫月说道：「…」" → 剥离动词 → 人名 "苍宫月"
+ *  - "没有回头道" → 命中动作短语黑名单 → 丢弃
  *
- * 人名判定：词长度 2~4、不在黑名单（代词/动作/虚词）、
- * 且 jieba 分词后该词可作为独立 token 存在（或在说话动词/修饰词前紧邻）。
+ * 人名判定：长度 2~4、不在黑名单（代词/动作/虚词）。
  * 已注册角色名优先：命中已注册角色 → 直接用。
+ *
+ * ★ 性能：原先依赖 jieba 做末级分词净化（词典 ~2MB + 首载 5~15s CPU），
+ *   实测该预热与 ZipVoice 合成抢核导致 RTF 飙到 6.92。移除后 cut() 恒空，
+ *   净化降级为纯规则（动词/修饰词/动作短语剥离 + 黑名单），主力识别
+ *   仍走 NER + 统计 n-gram，识别率几乎不受影响。
  */
 object JiebaNameExtractor {
-
-    /**
-     * 分词器（异步加载）。词库 ~2MB + HMM 概率表，首次加载 5~15s。
-     * 为"后台载入词库、不阻塞请求"：加载放在独立线程，未就绪前
-     * cut()/extractName() 立即返回（跳过 jieba 净化，走纯黑名单/规则过滤），
-     * 绝不在调用线程上同步触发加载 —— 避免 HTTP /detect 首次调用被卡死。
-     */
-    @Volatile
-    private var segmenter: JiebaSegmenter? = null
-
-    /** 词库是否已加载就绪 */
-    @Volatile
-    private var ready: Boolean = false
-
-    /** 后台预热：异步触发词典加载（已在 MttsApplication 的非主线程调用） */
-    fun warmUp() {
-        // 幂等：已就绪或已在加载则跳过
-        if (ready || loadStarted.get()) return
-        if (!loadStarted.compareAndSet(false, true)) return
-        try {
-            segmenter = JiebaSegmenter()
-            // 触发一次分词以完成词典/HMM 初始化
-            segmenter?.process("预热测试文本", JiebaSegmenter.SegMode.SEARCH)
-            ready = true
-            com.mtts.app.util.MttsLog.d("Jieba", "seg ready")
-        } catch (t: Throwable) {
-            com.mtts.app.util.MttsLog.w("Jieba", "warmup failed: ${t.message}")
-            // 失败重置，允许重试
-            loadStarted.set(false)
-        }
-    }
-
-    private val loadStarted = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** 说话动词（从长到短，用于从候选片段尾部剥离） */
     private val SPEAK_VERBS = listOf(
@@ -82,7 +50,7 @@ object JiebaNameExtractor {
         "大家", "众人", "有人", "某人", "自己", "彼此"
     )
 
-    /** 常见虚词/停用词（分词后若整体落在此集合则丢弃） */
+    /** 常见虚词/停用词 */
     private val STOP_WORDS = setOf(
         "一个", "一些", "这时", "那时", "此刻", "这里", "那里", "身边", "面前", "身后", "旁边",
         "因为", "所以", "但是", "可是", "然而", "虽然", "如果", "那么", "于是", "然后", "接着",
@@ -90,21 +58,18 @@ object JiebaNameExtractor {
         "没有", "不是", "就是", "真是", "还是", "又是", "也是", "也能", "都要", "都会", "可以"
     )
 
-    /** 分词（返回词列表）。词库未就绪时立即返回空列表（不阻塞、不触发加载，跳过 jieba 净化）。 */
-    fun cut(text: String): List<String> {
-        if (text.isBlank()) return emptyList()
-        val seg = segmenter ?: return emptyList()
-        return seg.process(text, JiebaSegmenter.SegMode.SEARCH)
-            .map { it.word.trim() }
-            .filter { it.isNotEmpty() }
-    }
+    /**
+     * 分词（jieba 已移除）。恒空列表：extractName 的第 5 步
+     * "切出多词且尾词是动词/修饰/动作 → 再剥" 不再生效，
+     * 该场景（"莉可忽然"→"莉可"）由前置的动词/修饰词剥离步骤兜住。
+     */
+    fun cut(text: String): List<String> = emptyList()
 
     /**
      * 从候选片段提取人名：
      *  - 先剥离尾部说话动词（说道/说/道…）
      *  - 再剥离尾部修饰词（忽然/慢慢…）
-     *  - 用 jieba 分词检查剩余部分：若整体是黑名单词/短语 → 返回 ""
-     *  - 若剩余部分 jieba 切出多词且最后一个是动词/修饰/动作 → 再剥
+     *  - 若整体是黑名单词/短语 → 返回 ""
      *  - 最终长度 2~4 才认作人名
      */
     fun extractName(raw: String, knownNames: Set<String> = emptySet()): String {
@@ -166,7 +131,7 @@ object JiebaNameExtractor {
         // 4) 整体黑名单判定
         if (clean in PRONOUNS || clean in ACTION_PHRASES || clean in STOP_WORDS) return ""
 
-        // 5) jieba 分词：若剩余部分切出多词且尾词是动词/修饰/动作 → 再剥
+        // 5) （原 jieba 分词再剥：已移除。前置的动词/修饰词/动作短语剥离已覆盖）
         val words = cut(clean)
         if (words.size >= 2) {
             val last = words.last()

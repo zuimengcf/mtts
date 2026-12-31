@@ -758,6 +758,7 @@ class MainViewModel : ViewModel() {
                     }
                     if (pcm.isEmpty()) throw RuntimeException(str(R.string.err_no_audio))
                     MttsLog.d("Vm", "synthesize for play bytes=${pcm.size}")
+                    MttsLog.i("Vm", "appPlay kind=播放 engine=${engine.code} voice=$voice bytes=${pcm.size} text=\"" + MttsLog.full(text).replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
                     playPcm(pcm, voiceSampleRate(voice, engine.code), effectiveSfxAt(text))
                     false
                 }
@@ -950,6 +951,7 @@ class MainViewModel : ViewModel() {
                         pcm = pcm + silence
                     }
                     // ★ 用音色真实采样率播放（搜狗/百度 16kHz、微软 24kHz）
+                    MttsLog.i("Vm", "appPlay kind=试听 engine=${engine.code} voice=$voice bytes=${pcm.size} text=\"" + MttsLog.full(text).replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
                     startBgmLoop()
                     playPcm(pcm, voiceSampleRate(voice, engine.code), effectiveSfxAt(text))
                 }
@@ -1480,6 +1482,7 @@ class MainViewModel : ViewModel() {
                         }
                     }
                     // ★ 用音色真实采样率播放（搜狗/百度 16kHz、微软 24kHz）
+                    MttsLog.i("Vm", "appPlay kind=播放文本 engine=${engine.code} voice=$voice bytes=${full.size} text=\"" + MttsLog.full(t).replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
                     startBgmLoop()
                     playPcm(full, rate, effectiveSfxAt(t))
                 }

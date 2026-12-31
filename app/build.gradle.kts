@@ -14,8 +14,8 @@ android {
         applicationId = "com.mtts.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.2.2"
+        versionCode = 4
+        versionName = "0.3.0"
 
         // ★ 打包优化：只打 arm64-v8a（设备为 arm64），显著减小 APK 体积
         ndk {
@@ -91,7 +91,7 @@ dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
 
-    // ★ 本地 libs 目录下的 jar（jieba-analysis 中文分词，说话人识别用）
+    // ★ 本地 libs 目录下的 jar（commons-compress，sherpa 模型解压 tar.bz2 用）
     implementation(fileTree("libs") { include("*.jar") })
 
     // ★ 微软官方 ONNX Runtime for Android（AI 人名识别 NER：bert-mini 量化模型推理）

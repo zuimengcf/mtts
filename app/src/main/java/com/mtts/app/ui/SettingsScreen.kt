@@ -1056,6 +1056,9 @@ private fun parseSpeechEntries(text: String): List<SpeechEntry> {
     //   18:54:01.652 [I] mtts/mtts/HttpServer: HTTP synthesize [microsoft] voice=xx speed=.. volume=.. pitch=.. text=全文
     val lvlPrefix = "(?:\\s*(?:\\[[DIWEV]\\]|ℹ|⚠|✗|·)\\s*)?"
     val httpRe = Regex("""^(\d{2}:\d{2}:\d{2}\.\d{3})""" + lvlPrefix + """(?:mtts/)*HttpServer:\s*HTTP synthesize \[([\w.\-]+)\]\s+voice=(\S*).*?text=(.*)$""")
+    // ★ 应用内播放/试听：appPlay kind=播放|试听 engine=.. voice=.. bytes=.. text=".." —— 每行一张卡
+    //   11:23:45.120 [I] mtts/mtts/Vm: appPlay kind=播放 engine=microsoft voice=zh-CN-YunxiNeural bytes=123456 text="你好"
+    val appPlayRe = Regex("""^(\d{2}:\d{2}:\d{2}\.\d{3})""" + lvlPrefix + """(?:mtts/)*Vm:\s*appPlay\s+kind=(\S+)\s+engine=([\w.\-]+)\s+voice=(\S*)\s+bytes=(\d+)\s+text="((?:[^"\\]|\\.)*)""")
     // ★ 对话朗读：line[i] synth {role=.., engine=.., voice=.., text=全文} —— 每行一张卡
     //   18:54:01.662 [D] mtts/mtts/Dialog: line[0] synth  {role=角色1, engine=microsoft, voice=zh-CN-YunxiNeural, text=你好}
     val dialogRe = Regex("""^(\d{2}:\d{2}:\d{2}\.\d{3})""" + lvlPrefix + """(?:mtts/)*Dialog:\s*line\[(\d+)\]\s*synth\s+\{role=([^,]*),\s*engine=([^,]*),\s*voice=([^,]*),\s*text=(.*)\}$""")
@@ -1165,6 +1168,17 @@ private fun parseSpeechEntries(text: String): List<SpeechEntry> {
             continue
         }
 
+        // ★ 应用内播放/试听 → 独立卡片（主行=朗读文字）
+        val ap = appPlayRe.find(line)
+        if (ap != null) {
+            val (apTime, apKind, apEng, apVoice, apBytes, apText) = ap.destructured
+            val fields = mutableListOf(apTime, "应用内", apKind)
+            fields.add(apEng)
+            if (apVoice.isNotBlank()) fields.add(apVoice)
+            if (apBytes.isNotBlank()) fields.add("${apBytes}B")
+            out.add(Acc(seq++, unescapeLog(apText), fields, false))
+            continue
+        }
         // ★ 对话朗读：line[i] synth → 每行一张卡（主行=该行台词全文）
         val dm = dialogRe.find(line)
         if (dm != null) {

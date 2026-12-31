@@ -98,34 +98,6 @@ class MttsApplication : Application() {
             try { CloneVoiceStore.seedBuiltinVoices(this) }
             catch (t: Throwable) { MttsLog.w("App", "seed voices failed: ${t.message}") }
         }.apply { name = "clone-seed"; isDaemon = true }.start()
-        // 后台预热 jieba 分词器（对话功能角色识别用）：词典 ~2MB，首次加载慢。
-        // 必须在非主线程做，否则用户点「自动识别角色」时首次加载会卡死主线程导致 ANR。
-        //
-        // ★★ 必须用后台优先级的独立线程，且延后启动。
-        //   实测这个预热要抢 8~18 秒 CPU，而 ZipVoice 合成正好吃满 6 个线程，
-        //   两者撞在一起时 RTF 会从 0.75 飙到 6.92（差近 10 倍），
-        //   听感就是「播放时合成跟不上、断断续续」。
-        //   给它 THREAD_PRIORITY_BACKGROUND（-10）并推迟到首次播放大概率已开始的时刻之后，
-        //   让它只在真正空闲的核上空转，绝不和 TTS 抢。
-        Thread {
-            try {
-                // 延后 25 秒：避开冷启动后的首次试听/朗读窗口
-                Thread.sleep(25_000)
-                android.os.Process.setThreadPriority(
-                    android.os.Process.THREAD_PRIORITY_BACKGROUND
-                )
-                val t0 = System.currentTimeMillis()
-                com.mtts.app.util.JiebaNameExtractor.warmUp()
-                MttsLog.d("App", "jieba warmed up in ${System.currentTimeMillis() - t0}ms")
-            } catch (t: Throwable) {
-                MttsLog.w("App", "jieba warmup skipped: ${t.message}")
-            }
-        }.apply {
-            name = "jieba-warmup"
-            isDaemon = true
-            priority = Thread.MIN_PRIORITY
-        }.start()
-
         // ★ NER 人名识别模型：不预热（省 12.6MB 常驻内存），只绑定 context，
         //   首次朗读/「自动识别角色」时由 NerOnnx.persons() 懒加载，空闲 2 分钟自动释放。
         //   失败不致命——说话人识别自动回退到 统计发现 + 称谓锚定（纯规则方案）。
@@ -145,13 +117,16 @@ class MttsApplication : Application() {
                     MttsLog.d("App", "sherpa warmup disabled by settings, skip")
                     return@Thread
                 }
+                // ★ 性能：未导入 sherpa 模型时引擎根本不注册，直接 skip，不起线程空转
+                if (EngineRegistry.get("sherpa") == null) {
+                    MttsLog.d("App", "sherpa not registered, skip warmup")
+                    return@Thread
+                }
                 val eng = EngineRegistry.get("sherpa") as? com.mtts.app.engine.SherpaOnnxEngine
                 if (eng != null) {
                     val t0 = System.currentTimeMillis()
                     eng.warmUp()
                     MttsLog.d("App", "sherpa warmed up in ${System.currentTimeMillis() - t0}ms")
-                } else {
-                    MttsLog.d("App", "sherpa engine not registered, skip warmup")
                 }
             } catch (t: Throwable) {
                 MttsLog.w("App", "sherpa warmup failed: ${t.message}")

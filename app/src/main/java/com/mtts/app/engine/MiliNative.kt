@@ -63,7 +63,7 @@ internal object MiliNative {
 /**
  * ★ zv-fix99：mili-tts 模型约定与引擎句柄缓存。
  *
- * 模型目录：`voice/mili/*.gguf`（与其它引擎一致，走 VoicePackageManager.externalEngineDir）。
+ * 模型目录：`voice/mili` 下的 gguf（与其它引擎一致，走 VoicePackageManager.externalEngineDir）。
  * 一句合成只要 1 个 tts gguf + 可选 1 个 yomi gguf；句柄缓存按「两文件绝对路径」做 key，
  * 换音色/换模型自动销毁重建（模型只有 ~7MB，加载成本很低，但仍值得复用）。
  */

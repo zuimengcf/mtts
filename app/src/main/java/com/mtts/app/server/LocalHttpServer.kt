@@ -467,10 +467,11 @@ object LocalHttpServer {
         out["count"] = voices.size
         out["voices"] = voices
         if (voices.isEmpty()) {
-            out["hint"] = if (code == "sherpa")
-                "voice/$code 下没有含 .onnx 的模型目录，先到 设置 → Sherpa 模型下载 装一个"
-            else
-                "引擎 $code 当前没有可用音色"
+            out["hint"] = when (code) {
+                "sherpa" -> "voice/$code 下没有含 .onnx 的模型目录，先到 设置 → Sherpa 模型下载 装一个"
+                "mili" -> "voice/$code 下没有 mili-tts-zh-*.gguf，先到 设置 → mili 模型下载 装一个"
+                else -> "引擎 $code 当前没有可用音色"
+            }
         }
         return out
     }

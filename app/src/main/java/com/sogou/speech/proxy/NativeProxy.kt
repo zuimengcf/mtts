@@ -52,7 +52,12 @@ class NativeProxy {
                 MttsLog.w("SogouSDK", "loadLibraries: sougou dir missing $engineDir")
                 return
             }
-            val order = listOf("omp", "sgsplit", "sgtts", "sgproxy_lib", "sgtts_lib")
+            // ★ evalite_uapi 必须排在 sgsplit / sgtts 之前：
+            //   它们是 libevalite_uapi.so 的直接依赖，Android 命名空间（clns-9）下
+            //   不会自动按 rpath 找，提前加载会报
+            //   「library "libevalite_uapi.so" not found: needed by libsgsplit.so」，
+            //   导致每次冷启动第一次合成前两条 load 失败（第二次才成功）。
+            val order = listOf("omp", "evalite_uapi", "sgsplit", "sgtts", "sgproxy_lib", "sgtts_lib")
             val result = NativeSoLoader.stageAndLoad(engineDir, order)
             MttsLog.d("SogouSDK", "dynamic load result: $result")
         }

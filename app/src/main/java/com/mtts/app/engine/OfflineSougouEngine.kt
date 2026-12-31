@@ -80,7 +80,7 @@ class OfflineSougouEngine : TtsEngine {
         text: String, voice: String,
         speed: Float, volume: Float, pitch: Float
     ): ByteArray {
-        MttsLog.d("Sougou", "synthesize", mapOf("text" to text.take(30), "voice" to voice))
+        MttsLog.d("Sougou", "synthesize", mapOf("text" to MttsLog.full(text), "voice" to voice))
         // 从外部目录动态加载搜狗 SDK（不内置 .so）
         NativeProxy.loadLibraries()
         val dir = engineRoot
@@ -155,13 +155,30 @@ class OfflineSougouEngine : TtsEngine {
             //   MultiTTS 原版搜狗同样无合成层 pitch（靠播放器 PlaybackParameters 处理）。
             //   现用 PCM 后处理「不变速变调」补偿：pitch 偏移 -1..1 → 音高倍率 1+pitch
             //   （UI 25 基准=0 → ×1.0；UI 50 → ×1.5；UI 1 → ×0.5）
-            if (pitch != 0f) {
+            val pcm = if (pitch != 0f) {
                 val ratio = (1f + pitch).coerceIn(0.5f, 2.0f)
                 val shifted = com.mtts.app.util.PcmResampler.pitchShift16BitMono(audio, 16000, ratio)
                 MttsLog.d("Sougou", "pitch shift applied x${ratio} (${audio.size} -> ${shifted.size})")
-                return shifted
+                shifted
+            } else audio
+            // ★ zv-fix98m2：响度校准 —— 实测搜狗 vol=1.0 输出 rms≈1571（-26.4dBFS），
+            //   同文本微软 -8.9dBFS、百度 -14.7dBFS，搜狗明显偏轻；SDK volume 上限 2.0
+            //   也只有 -20.4dBFS（线性但封顶太低），故在 PCM 侧统一补 3.0x 基础增益
+            //   （约 +9.5dB，与百度响度对齐）。
+            //   增益受每条音频实际峰值约束（boost ≤ 32000/peak），绝不削波；
+            //   音量 >1.0 时 SDK 侧线性增益照旧，总响度在高段封顶约 +10dB。
+            var peak = 0
+            var i = 0
+            while (i + 1 < pcm.size) {
+                val v = (((pcm[i].toInt() and 0xFF) or ((pcm[i + 1].toInt() and 0xFF) shl 8)).toShort()).toInt()
+                val a = if (v < 0) -v else v
+                if (a > peak) peak = a
+                i += 2
             }
-            return audio
+            val boost = if (peak >= 128) minOf(3.0f, 32000f / peak) else 1.0f
+            val boosted = if (boost > 1.01f) com.mtts.app.util.PcmResampler.gain16BitMono(pcm, boost) else pcm
+            if (boost > 1.01f) MttsLog.d("Sougou", "loudness boost x${boost} (peak=$peak)")
+            return boosted
         } finally {
             if (splitterHandle != 0L) { try { splitter.destroy(splitterService) } catch (_: Throwable) {} }
             if (synthHandle != 0L) { try { synth.destroy(synthService) } catch (_: Throwable) {} }
@@ -197,7 +214,10 @@ class OfflineSougouEngine : TtsEngine {
         //   pitch 为内部浮点偏移（0=基准，-1..1，UI 25=基准）→ 映射为 SDK 的 pitch_rate：
         //     搜狗 SDK config 支持 speaking_rate/volume；pitch_rate 为近似音高控制，
         //     基准 pitch=0 → 0；±0.5 → ±25%（对齐微软 SSML pitch 百分比语义）
-        val uiSpeed = speed * 50f
+        // ★ zv-fix98l：跨引擎语速校准 —— 搜狗实测 1.0x 时长 5.60s（百度基准 4.14s），
+        //   先把统一 speed 反查成搜狗参数，再走原公式转 speaking_rate。
+        val calSpeed = com.mtts.app.util.SpeedCalibration.calibrate("sougou", speed)
+        val uiSpeed = calSpeed * 50f
         val uiVolume = volume * 50f
         val speakingRate = (uiSpeed.toDouble() / 66.7) + 0.5
         // ★ 音量死区修复（HTTP 实测）：搜狗 SDK volume 有效区间为 [0.5, 2.0]，

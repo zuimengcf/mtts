@@ -24,6 +24,8 @@ import com.mtts.app.util.MttsLog
 import com.mtts.app.util.PcmResampler
 import com.mtts.app.util.TextPreprocessor
 import com.mtts.app.util.AppPrefs
+import com.mtts.app.util.AudioMix
+import com.mtts.app.util.BgmPlayer
 import com.mtts.app.util.SoundEffectManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -71,357 +73,6 @@ class TtsService : TextToSpeechService() {
     private var generation = 0
     private val requestStateLock = Any()
 
-    // ══════════════════════════════════════════════════════════════════════════
-    // ★★ 自建播放管线 —— 让 callback.done() 立即返回（翻页停顿的真正解法）
-    //
-    //  根因：框架的 PlaybackSynthesisCallback.audioAvailable() 是**阻塞写**。
-    //        音频写进框架 AudioTrack，缓冲一满就阻塞，直到这段被播放消费。
-    //        因此 onSynthesizeText 写完最后一块的时刻 ≈ 整句快播完的时刻，
-    //        callback.done() 被必然推迟到句尾；阅读器等 done 才翻页 → 页间空洞。
-    //
-    //  日志实证（REQ #4）：三段音频 1.05s 全部合成完（12:34:54.241），
-    //        done 却到 12:35:06.932 才发出，晚 12.7s ≈ 整句播放时长(13.5s)。
-    //
-    //  对策：音频不再交给框架播放，攒进本服务的 AudioTrack 连续播放；
-    //        框架只被告知「这句已合成完毕」（write 20ms 静音 + done 立刻返回）。
-    //        阅读器立刻翻页并送来下一句，而上一句的声音还在我们的队列里播
-    //        → 翻页无缝，且下一句合成与上一句播放并行。
-    // ══════════════════════════════════════════════════════════════════════════
-    private val playQueue = java.util.concurrent.LinkedBlockingQueue<ByteArray>(128)
-    private val playLock = Any()
-    @Volatile private var playGeneration = 0
-
-    /**
-     * 已入队但尚未播放的字节数（播放背压用）。
-     *
-     * ★ 为什么需要它：本服务在合成完就立即 callback.done()，阅读器收到即翻页。
-     *   没有背压时，阅读器会以「合成速度」而不是「播放速度」翻页 ——
-     *   实测 11 秒内连发 24 个请求（REQ #15→#38），每句真实音频 2~6 秒，
-     *   几十秒音频全堆在 playQueue 里，表现为「无限申请下一句」。
-     */
-    @Volatile private var pendingPlayBytes: Long = 0
-
-    /**
-     * 已写入 AudioTrack 的总字节数（累计，单调递增）。
-     *
-     * ★ 与 [headBase] 配合计算「已写未播」：
-     *   未播字节 = writtenBytes − (playbackHeadPosition 相对基线的增量)
-     */
-    @Volatile private var writtenBytes: Long = 0
-
-    /**
-     * 累计「已入队」的字节数（含仍压在 [playQueue] 里、播放线程还没取走的部分）。
-     *
-     * ★★ 这是背压的正确分子。
-     *
-     * 只统计 [writtenBytes] 是错的：请求在 `done()` 前调用背压时，本句音频
-     * 大概率还堆在 playQueue 里没被播放线程写出，此时 writtenBytes 仍为 0，
-     * backlogPlayMs() 会误判「毫无积压」并立即放行 —— 背压彻底失效，
-     * 表现为「第一句还没读完就翻到下一页」。
-     *
-     * 用「已入队 − 已播」才能覆盖 queue + AudioTrack 缓冲的全部待播音频。
-     */
-    @Volatile private var enqueuedBytes: Long = 0
-
-    /**
-     * 播放头基线（帧）。
-     *
-     * AudioTrack 在 flush / 重建后 playbackHeadPosition 会回到 0，
-     * 而 [writtenBytes] 是累计值。若不对齐，会算出「未播 = 全部历史写入量」，
-     * 背压就会永远卡住。每次 flush / 重建时把基线设为当时的播放头位置。
-     */
-    @Volatile private var headBaseFrames: Long = 0
-
-    private var audioTrack: android.media.AudioTrack? = null
-    private var playThread: Thread? = null
-    @Volatile private var playRunning = false
-    private val playHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private var pendingPlayStop: Runnable? = null
-
-    /** 惰性创建并复用 AudioTrack（24kHz/16bit/单声道，MODE_STREAM 连续播放） */
-    private fun ensureAudioTrack(): android.media.AudioTrack? {
-        audioTrack?.let {
-            if (it.state == android.media.AudioTrack.STATE_INITIALIZED) {
-                // ★ 关键修复：scheduleStopPlayback → stopPlaybackNow() 会把 Track pause 掉。
-                //   之后复用同一个 Track 时如果不恢复播放，playbackHeadPosition 永远不动，
-                //   积压量恒定不降 —— 背压会立刻放弃（护栏①），done 秒回，
-                //   阅读器立刻翻页，表现为「第一句还没读完就跑到下一页」。
-                if (it.playState != android.media.AudioTrack.PLAYSTATE_PLAYING) {
-                    try {
-                        it.play()
-                        MttsLog.d(TAG, "AudioTrack 复用：从暂停态恢复播放")
-                    } catch (_: Throwable) {
-                    }
-                }
-                return it
-            }
-        }
-        return try {
-            val minBuf = android.media.AudioTrack.getMinBufferSize(
-                24000,
-                android.media.AudioFormat.CHANNEL_OUT_MONO,
-                android.media.AudioFormat.ENCODING_PCM_16BIT
-            )
-            val bufBytes = if (minBuf > 0) maxOf(minBuf * 2, 24000 * 2) else 24000 * 2 * 2
-            val track = android.media.AudioTrack.Builder()
-                .setAudioAttributes(
-                    android.media.AudioAttributes.Builder()
-                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setAudioFormat(
-                    android.media.AudioFormat.Builder()
-                        .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(24000)
-                        .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setTransferMode(android.media.AudioTrack.MODE_STREAM)
-                .setBufferSizeInBytes(bufBytes)
-                .build()
-            track.play()
-            audioTrack = track
-            // 新建的 AudioTrack 播放头从 0 开始，重置计数基线（否则未播量会被算错）
-            resetPlayCounters()
-            track
-        } catch (t: Throwable) {
-            MttsLog.e(TAG, "AudioTrack 创建失败: ${t.message}")
-            null
-        }
-    }
-
-    /** 启动常驻播放线程（跨请求持续存活，保证句与句之间不断流） */
-    private fun ensurePlayThread() {
-        synchronized(playLock) {
-            if (playThread?.isAlive == true) return
-            playRunning = true
-            val t = Thread({
-                MttsLog.d(TAG, "播放线程启动")
-                while (playRunning) {
-                    val chunk = try {
-                        playQueue.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    } catch (_: InterruptedException) {
-                        null
-                    } ?: continue
-                    if (chunk.isEmpty()) continue
-                    // 代际快照：stopPlaybackNow 会递增 playGeneration 并清队列
-                    val gen = playGeneration
-                    val track = ensureAudioTrack()
-                    if (track == null) {
-                        playQueue.clear()
-                        continue
-                    }
-                    var off = 0
-                    while (off < chunk.size && playRunning && gen == playGeneration) {
-                        val n = try {
-                            track.write(chunk, off, chunk.size - off)
-                        } catch (t2: Throwable) {
-                            MttsLog.w(TAG, "AudioTrack.write 异常: ${t2.message}")
-                            -1
-                        }
-                        if (n <= 0) break
-                        off += n
-                        writtenBytes += n
-                        // ★ 关键：不能在这里把 pendingPlayBytes 扣掉。
-                        //   write() 成功只代表数据进了 AudioTrack 的缓冲，还没播出去。
-                        //   缓冲能吞下好几秒音频，若在这里扣除，pendingPlayBytes 会立刻归零，
-                        //   背压形同虚设（表现为阅读器仍然抢先合成 2 句左右）。
-                        //   真实进度由 awaitPlayBackpressure 里的 playbackHeadPosition 计算。
-                    }
-                }
-                MttsLog.d(TAG, "播放线程退出")
-            }, "mtts-playback").apply { isDaemon = true }
-            playThread = t
-            t.start()
-        }
-    }
-
-    /** 投递一段 PCM 到播放队列 */
-    private fun enqueuePlay(pcm: ByteArray) {
-        if (pcm.isEmpty()) return
-        ensurePlayThread()
-        pendingPlayBytes += pcm.size
-        enqueuedBytes += pcm.size
-        if (!playQueue.offer(pcm)) {
-            // 极端情况（队列满）：丢最旧的保实时，避免内存膨胀
-            val dropped = playQueue.poll()
-            if (dropped != null) {
-                pendingPlayBytes = (pendingPlayBytes - dropped.size).coerceAtLeast(0L)
-                // 丢弃的块同样要从「已入队」里扣掉，否则积压会永久虚高
-                enqueuedBytes = (enqueuedBytes - dropped.size).coerceAtLeast(0L)
-            }
-            playQueue.offer(pcm)
-        }
-    }
-
-    /** 取消「延时停止」——新请求到达说明不是真停止，继续无缝播放 */
-    private fun cancelPendingPlayStop() {
-        pendingPlayStop?.let { playHandler.removeCallbacks(it) }
-        pendingPlayStop = null
-    }
-
-    /**
-     * 延时停止播放。
-     *
-     * 不立即掐断的原因：部分阅读器翻页时会先 stop() 再 speak() 下一页，
-     * 若 stop 即 flush，翻页处必然断一次。给一个短窗口，
-     * 期间来了新请求就取消停止、接着播；真停止则窗口后 flush。
-     */
-    private fun scheduleStopPlayback(delayMs: Long = 400L) {
-        cancelPendingPlayStop()
-        val r = Runnable { stopPlaybackNow() }
-        pendingPlayStop = r
-        playHandler.postDelayed(r, delayMs)
-    }
-
-    /**
-     * 等「已写入 AudioTrack 但还没播出去」的音频，缩到 [PLAY_AHEAD_MS] 以内。
-     *
-     * ★ 为什么用 playbackHeadPosition 而不是自己累加：
-     *   AudioTrack.write() 只要能写就返回成功，数据会堆在播放缓冲里。
-     *   缓冲通常能装 1~2 秒，加上 write 很快，如果按「写入即消耗」统计，
-     *   积压值会立刻归零 —— 背压完全失效，阅读器仍然会抢跑两三句。
-     *
-     *   真正代表播放进度的是 playbackHeadPosition（已经播了多少帧）。
-     *   未播量 = 已写入总帧数 - 已播帧数。
-     *
-     * @param myGen 本请求的代际快照，代际变化（新 stop/新请求）立即退出
-     */
-    private fun awaitPlayBackpressure(myGen: Int, reqNo: Int) {
-        var waited = false
-        val t0 = System.currentTimeMillis()
-        var lastLogged = 0L
-        var lastHead = -1L
-        var stalledSince = 0L
-        // ★ 诊断日志：每次进来都记录当时的积压，便于确认背压真的在工作
-        MttsLog.d(TAG, "REQ #$reqNo 背压检查 未播=${backlogPlayMs()}ms 阈值=${PLAY_AHEAD_MS}ms " +
-            "已入队=${enqueuedBytes / 2}帧 播放头=${audioTrack?.playbackHeadPosition ?: -1}")
-        while (true) {
-            if (generation != myGen || stoppedFlag) return
-            val track = audioTrack
-            if (track == null) return
-            // ★ 护栏一：AudioTrack 处于暂停/未播放状态时播放头不会前进，
-            //   继续等就是死循环。这种情况只可能出现在「已停止」的路径上，
-            //   交给生成代际判断，这里直接放行即可。
-            if (track.playState != android.media.AudioTrack.PLAYSTATE_PLAYING) return
-            val backlogMs = backlogPlayMs()
-            if (backlogMs <= PLAY_AHEAD_MS) break
-            // ★ 护栏：播放头停滞（2 秒没有前进）说明播放链路已停摆，
-            //   不能拿它当节流依据，直接放行。
-            //
-            //   ⚠️ 这是唯一的提前放行条件，且它只在「播放真的不动了」时触发。
-            //   正常播放时播放头持续推进，此处永远不会触发，因此本函数
-            //   会老老实实等到本句播完 —— 即「读完再请求下一句」。
-            val head = try { track.playbackHeadPosition.toLong() } catch (_: Throwable) { -1L }
-            if (head != lastHead) {
-                lastHead = head
-                stalledSince = 0L
-            } else {
-                val nowMs = System.currentTimeMillis()
-                if (stalledSince == 0L) stalledSince = nowMs
-                else if (nowMs - stalledSince > 2_000L) {
-                    MttsLog.w(TAG, "REQ #$reqNo 背压放弃：播放头停滞 2s，未播=${backlogMs}ms")
-                    return
-                }
-            }
-            if (!waited) {
-                waited = true
-                MttsLog.d(TAG, "REQ #$reqNo 播放背压：未播 ${backlogMs}ms > ${PLAY_AHEAD_MS}ms，等播放消化")
-            }
-            // 积压很大时拉长轮询间隔，避免空转耗电
-            val sleepMs = if (backlogMs > 3_000L) 50L else 20L
-            try {
-                Thread.sleep(sleepMs)
-            } catch (_: InterruptedException) {
-                return
-            }
-            val now = System.currentTimeMillis()
-            if (now - lastLogged > 5_000) {
-                lastLogged = now
-                MttsLog.d(TAG, "REQ #$reqNo 背压等待中 未播=${backlogPlayMs()}ms")
-            }
-        }
-        if (waited) {
-            MttsLog.d(TAG, "REQ #$reqNo 背压解除 等了 ${System.currentTimeMillis() - t0}ms " +
-                "未播=${backlogPlayMs()}ms")
-        }
-    }
-
-    /**
-     * 当前还有多少毫秒音频「已交给 AudioTrack 但尚未播出」。
-     *
-     * = 已写入总帧数 − playbackHeadPosition（已播帧数）
-     * AudioTrack 被 flush/重建时归零。
-     */
-    private fun backlogPlayMs(): Long {
-        val track = audioTrack ?: return 0L
-        // ★★ 用「累计入队」而非「累计写入」作为分子：
-        //   调用点是在 done() 之前，此时本句音频可能还压在 playQueue 里没被
-        //   播放线程写出，writtenBytes 为 0 → 会误判「无积压」而直接放行。
-        val queued = enqueuedBytes
-        if (queued <= 0) return 0L
-        val headFrames = try {
-            track.playbackHeadPosition.toLong().coerceAtLeast(0L)
-        } catch (_: Throwable) {
-            return 0L
-        }
-        // 相对基线的已播帧数（AudioTrack flush 后播放头归零，基线负责对齐）
-        val playedFrames = (headFrames - headBaseFrames).coerceAtLeast(0L)
-        val queuedFrames = queued / 2  // 16bit 单声道
-        val remainFrames = (queuedFrames - playedFrames).coerceAtLeast(0L)
-        return remainFrames * 1000L / 24000L
-    }
-
-    /** 播放头与新写入量的对齐点（flush / 重建 AudioTrack 后调用） */
-    private fun resetPlayCounters() {
-        try {
-            headBaseFrames = audioTrack?.playbackHeadPosition?.toLong()?.coerceAtLeast(0L) ?: 0L
-        } catch (_: Throwable) {
-            headBaseFrames = 0L
-        }
-        writtenBytes = 0L
-        pendingPlayBytes = 0L
-        // ★ 队列已清空/播放头已归零，累计入队量必须同步归零，
-        //   否则 flush 后 backlog 会算成「全部历史」→ 背压永久卡住。
-        enqueuedBytes = 0L
-    }
-
-    /** 立即停止播放并清空队列 */
-    private fun stopPlaybackNow() {
-        synchronized(playLock) {
-            playGeneration++
-            playQueue.clear()
-            try {
-                audioTrack?.pause()
-                audioTrack?.flush()
-            } catch (_: Throwable) {
-            }
-            // flush 后播放头归零，必须重设基线，否则未播量会算成历史总量
-            resetPlayCounters()
-        }
-    }
-
-    /** 彻底释放播放资源（onDestroy 用） */
-    private fun releasePlayback() {
-        cancelPendingPlayStop()
-        synchronized(playLock) {
-            playGeneration++
-            playQueue.clear()
-            playRunning = false
-            playThread?.interrupt()
-            playThread = null
-            try {
-                audioTrack?.pause()
-                audioTrack?.flush()
-                audioTrack?.release()
-            } catch (_: Throwable) {
-            }
-            audioTrack = null
-            resetPlayCounters()
-        }
-    }
-
     // ★ 音效误触发抑制（与 MainViewModel 保持一致的参数）
     private val tsRandom = java.util.Random()
     private val TS_SFX_SINGLE_CHAR_PROB = 0.35f
@@ -467,198 +118,76 @@ class TtsService : TextToSpeechService() {
     private val wakeLockLock = Any()
     private var wakeLockGeneration = -1
 
-    // ★ 外部参数自适应锚点（用户规则：首次收到的值=基准 1x，之后按相对变化调整）
-    //   不猜外部语义（200/0.5/100 一律首次锚定为基准=1x），外部怎么调我们按 当前值/基准 跟着调
-    @Volatile private var extRateBase = 0f
-    @Volatile private var extVolBase = 0f
-    @Volatile private var extPitchBase = 0f
-    private val paramBaseLock = Any()
+    // ★ zv-fix90：外部参数锚点机制已废除（extRateBase/extVolBase/extPitchBase/anchorExternalParams）。
+    //   「首次收到的值=基准 1x」会把客户端预设的绝对参数吃掉（用户设 2x 被当 1x 播），
+    //   现按 AOSP 标准绝对语义直读：rate 100=1x / pitch 100=±0 / 音量 1.0=1x（见 onSynthesizeText）。
 
-    /** 首次收到外部参数时锚定基准（并发安全，只锚一次） */
-    private fun anchorExternalParams(rate: Float, vol: Float, pitch: Float) {
-        synchronized(paramBaseLock) {
-            if (extRateBase <= 0f && rate > 0f) extRateBase = rate
-            if (extVolBase <= 0f && vol > 0f) extVolBase = vol
-            if (extPitchBase <= 0f && pitch > 0f) extPitchBase = pitch
-        }
-    }
-
-    // ★ BGM：独立 MediaPlayer（与语音 PCM 管线解耦，系统混音器并行输出）。
-    //   原逐句 PCM 混入方案会在首段混音时同步整首解码（44.1kHz 源可拖 18 秒+），
-    //   直接卡死输出线程 → 外部调用第一句长时间无声。
-    @Volatile
-    private var bgmPlayer: android.media.MediaPlayer? = null
-    @Volatile
-    private var bgmPlayerPath: String? = null
-    private val bgmLock = Any()
-    private var bgmPlayerGeneration = -1
-
-    // ★ BGM 空闲自动停止（根治"试听后 BGM 延迟关闭 / 外部朗读停发请求 BGM 不关"）：
-    //   不依赖 onStop()/GET_SAMPLE_TEXT 标志位（都可能不来/失效）。
-    //   每次合成请求完成时重置定时器；若超过 BGM_IDLE_TIMEOUT_MS 无新请求 → 自动停 BGM。
-    //   外部阅读器跨句朗读间隔通常 <3s，翻页连续；5s 空闲阈值足以区分"跨句"与"朗读结束"。
-    private val bgmIdleTimer = java.util.Timer("mtts-bgm-idle", true)
-    @Volatile
-    private var bgmIdleTask: java.util.TimerTask? = null
-
-    /** 重置 BGM 空闲定时器（每次合成请求完成时调用）：N 秒内无新请求则自动停 BGM。 */
-    private fun restartBgmIdleTimer(requestGeneration: Int, preview: Boolean) {
-        synchronized(bgmLock) {
-            bgmIdleTask?.cancel()
-            bgmIdleTask = null
-            // 只有 BGM 在播才需要兜底定时器；没播就不用
-            if (bgmPlayer == null) return
-        }
-        bgmIdleTask = object : java.util.TimerTask() {
-            override fun run() {
-                MttsLog.i(TAG, "BGM 空闲超时（" + BGM_IDLE_TIMEOUT_MS / 1000 + "s 无新请求）→ 自动停止" +
-                        if (preview) "（系统试听场景）" else "（外部朗读结束）")
-                stopBgmPlayer(requestGeneration)
-            }
-        }
-        try {
-            bgmIdleTimer.schedule(bgmIdleTask, BGM_IDLE_TIMEOUT_MS)
-        } catch (_: Throwable) {}
-    }
-
-    /** 取消 BGM 空闲定时器（onStop/onDestroy/stopBgmPlayer 时调用，避免定时器残留） */
-    private fun cancelBgmIdleTimer() {
-        synchronized(bgmLock) {
-            bgmIdleTask?.cancel()
-            bgmIdleTask = null
-        }
-    }
-
-    /** 启动独立 BGM；准备过程不持锁，代际校验阻止 onStop 后迟到的播放器启动。 */
+    // ★ zv-fix91：BGM 改为独立音轨播放（MultiTTS 同款架构），不再混入语音 PCM。
+    //   混音方案下框架只在 utterance 内有数据，句间空隙 BGM 跟着断；独立音轨
+    //   完全跟随 TTS：请求来即播、onStop 即停、句间连续、暂停位置保留。
+    //   音源复用 zv-fix89 落盘转码缓存（mmap），与应用内朗读（AudioMix 混音）互不影响。
+    //   ★ 无空闲超时：BGM 只由「有请求在合成」与 onStop/onDestroy 决定，不自动消失。
     private fun startBgmPlayer(requestGeneration: Int) {
         if (generation != requestGeneration) return
-        // ★ 用户已停止时不重启 BGM（防止 onDestroy/onStop 后外部 App 又 speak() 导致 BGM 复活）
         if (userStopped) return
-        if (!AppPrefs.isBgmEnabled()) { stopBgmPlayer(requestGeneration); return }
-        val path = AppPrefs.getBgmPath()
-        if (path.isBlank()) { stopBgmPlayer(requestGeneration); return }
-        val vol = AppPrefs.getBgmVolume()
-
-        // 同一文件复用并同步音量；路径变化时先摘除旧播放器，再在锁外准备新实例。
-        var oldPlayer: android.media.MediaPlayer? = null
-        synchronized(bgmLock) {
-            if (generation != requestGeneration) return
-            val current = bgmPlayer
-            if (current != null && bgmPlayerPath == path) {
-                try {
-                    current.setVolume(vol, vol)
-                    return
-                } catch (t: Throwable) {
-                    MttsLog.w(TAG, "bgm player volume update failed: ${t.message}")
-                }
-            }
-            oldPlayer = bgmPlayer
-            bgmPlayer = null
-            bgmPlayerPath = null
-            bgmPlayerGeneration = -1
+        // ★ zv-fix92：BGM 绝不允许反向影响语音合成线程（旧版 BgmPlayer 抛
+        //   IllegalMonitorStateException → SynthThread 未捕获 → mtts 进程被杀）。
+        try { BgmPlayer.start(this@TtsService) } catch (t: Throwable) {
+            MttsLog.e(TAG, "bgm start 失败（已隔离，不影响语音）: ${t.message}", t)
         }
-        releaseBgmPlayer(oldPlayer)
-
-        var candidate: android.media.MediaPlayer? = null
-        try {
-            val mp = android.media.MediaPlayer()
-            candidate = mp
-            mp.setDataSource(path)
-            mp.setAudioAttributes(
-                android.media.AudioAttributes.Builder()
-                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-            )
-            mp.isLooping = true
-            mp.setVolume(vol, vol)
-            mp.prepare()
-            val installed = synchronized(bgmLock) {
-                if (generation != requestGeneration) {
-                    false
-                } else {
-                    mp.start()
-                    bgmPlayer = mp
-                    bgmPlayerPath = path
-                    bgmPlayerGeneration = requestGeneration
-                    true
-                }
-            }
-            if (!installed) {
-                try { mp.release() } catch (_: Throwable) {}
-                candidate = null
-                return
-            }
-            candidate = null // ownership transferred to bgmPlayer
-            MttsLog.d(TAG, "bgm player start $path")
-        } catch (t: Throwable) {
-            MttsLog.e(TAG, "bgm player failed: ${t.message}")
-            try { candidate?.release() } catch (_: Throwable) {}
-        }
+        // ★ zv-fix98：新请求到来 → 取消空闲兜底（独立音轨跟随 TTS 的前提是
+        //   客户端会调 onStop，实测部分客户端（输入法/阅读器）说完话从不调
+        //   onStop，BGM 独立音轨会永远播下去 → 需要空闲兜底）。
+        cancelBgmIdleWatchdog()
     }
-
-    /** 停止并释放独立 BGM；请求收尾只可停止自己这一代启动的播放器。 */
+    /** 停止 BGM（统一入口）：暂停独立音轨（位置保留，下个请求原位续播）。 */
     private fun stopBgmPlayer(requestGeneration: Int? = null) {
-        val mp = synchronized(bgmLock) {
-            if (requestGeneration != null && bgmPlayerGeneration != requestGeneration) return
-            val current = bgmPlayer
-            bgmPlayer = null
-            bgmPlayerPath = null
-            bgmPlayerGeneration = -1
-            current
+        cancelBgmIdleWatchdog()
+        try { BgmPlayer.stop() } catch (t: Throwable) {
+            MttsLog.e(TAG, "bgm stop 失败（已隔离，不影响语音）: ${t.message}", t)
         }
-        releaseBgmPlayer(mp)
     }
-
-    private fun releaseBgmPlayer(mp: android.media.MediaPlayer?) {
-        if (mp == null) return
-        try { mp.stop() } catch (_: Throwable) {}
-        try { mp.release() } catch (_: Throwable) {}
-        MttsLog.d(TAG, "bgm player stop")
+    // ★ zv-fix98/zv-fix98j：BGM 空闲兜底 —— 最后一个请求 done 后起定时器，
+    //   超时无新请求则暂停。兜底场景：客户端 stop 在 done() 之后到达被 AOSP
+    //   框架吞掉（onStop 不转发），或客户端根本不调 stop。
+    private val bgmIdleHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var bgmIdleTask: Runnable? = null
+    private fun cancelBgmIdleWatchdog() {
+        bgmIdleTask?.let { bgmIdleHandler.removeCallbacks(it) }
+        bgmIdleTask = null
+    }
+    private fun scheduleBgmIdleWatchdog() {
+        cancelBgmIdleWatchdog()
+        val task = Runnable {
+            bgmIdleTask = null
+            MttsLog.i(TAG, "BGM 空闲超时（${BGM_IDLE_TIMEOUT_MS / 1000.0}s 无新请求）→ 自动暂停（客户端 stop 被框架吞掉或未调）")
+            try { BgmPlayer.stop() } catch (t: Throwable) {
+                MttsLog.e(TAG, "bgm 空闲暂停失败（已隔离）: ${t.message}", t)
+            }
+        }
+        bgmIdleTask = task
+        bgmIdleHandler.postDelayed(task, BGM_IDLE_TIMEOUT_MS)
     }
 
     companion object {
         private const val CHANNEL_ID = "mtts_tts_service"
         private const val NOTIF_ID = 0x54445453 // 'TDTS'
+        // ★ zv-fix98j：BGM 空闲兜底时长降至 1.5s。
+        //   背景：AOSP 框架在 utterance done() 之后会吞掉客户端的 stop()
+        //   （找不到「在飞请求」直接 no-op，onStop 不转发），哑 stop 场景
+        //   只能靠空闲兜底。30s 会让 BGM 多播 30s；1.5s 把多播窗口压到最小。
+        //   翻页间隙误停的代价可接受：BgmPlayer 位置保留，下个请求 bgm resume 原位续播。
+        private const val BGM_IDLE_TIMEOUT_MS = 1_500L
         // 前台服务类型：媒体播放（合成输出被当作媒体播放）
         private const val FGS_TYPE_MEDIA_PLAYBACK =
             android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         // ★ WakeLock 超时 5 分钟（单次合成最多几十秒，5 分钟足够兜底；旧值 20 分钟过长）
         private const val WAKE_LOCK_TIMEOUT_MS = 300_000L
 
-        // ★ BGM 空闲自动停止阈值：最后一次合成完成后等待这么久，仍无新请求 → 自动停 BGM。
-        //   外部阅读器跨句朗读间隔通常 <3s（翻页连续）；5s 足以区分"跨句"与"朗读结束"。
-        //   onStop() 正常路径会立即停 BGM，此阈值只兜底"阅读器停发请求但未调 onStop()"的场景。
-        private const val BGM_IDLE_TIMEOUT_MS = 5_000L
-
-        /**
-         * 播放预读窗口（毫秒）—— 即「提前多久去申请下一句」。
-         *
-         * 语义：`done()` 会在「待播音频 ≤ 本值」时返回，而不是等整句播完。
-         * 这样阅读器会在当前句播完前几百毫秒就发来下一句请求，
-         * 下一句的合成（几百毫秒到几秒）正好被这段窗口吸收，句间不断流。
-         *
-         * 取值权衡：
-         *   - 0    → 严格「读完再请求下一句」，句间必然出现合成空档
-         *   - 500  → 提前半秒，刚好够覆盖合成耗时，又不足以让页码跑到声音前面
-         *   - 1500 → 实测会提前一句多，用户能听出音画不同步
-         *
-         * ★ 注意：这里的「待播音频」统计的是「已入队（含 playQueue 中未写出的）
-         *   − 已播帧数」，不是「已写入 AudioTrack」的量。后者在 done() 时刻
-         *   通常还是 0，会导致本窗口形同虚设。
-         */
-        private const val PLAY_AHEAD_MS = 250L
-
-        /**
-         * 单次背压等待的硬上限。
-         *
-         * @deprecated 已不再使用。实时（读完再请求下一句）模式下不能有硬上限，
-         *   否则长句会在播完之前被放行，导致页码跑到声音前面。
-         *   防死循环改由「播放头停滞 2s」这一条件负责。
-         */
-        @Deprecated("实时模式下不再使用")
-        private const val PLAY_BACKPRESSURE_MAX_MS = 3_000L
-
+        // ★ zv-fix91：BGM_IDLE_TIMEOUT_MS（5s 空闲自动停）已随混音方案一起删除——
+        //   独立音轨完全跟随 TTS（请求=播、onStop/onDestroy=停），不需要空闲兜底。
+        // ★ zv-fix87：PLAY_AHEAD_MS / PLAY_BACKPRESSURE_MAX_MS 已随自建播放管线一起删除
+        //   （官方写法下由框架 callback 的阻塞写自然流控，不再自建背压）。
         // ★ BGM 复活修复：跨实例持久化停止标志。
         //   onDestroy 后服务被重建，实例变量丢失 → 新实例 userStopped=false → BGM 复活。
         //   放 companion object 里，新旧实例共享同一份标志。
@@ -666,7 +195,17 @@ class TtsService : TextToSpeechService() {
         private var userStopped = false
         @Volatile
         private var lastStopTime = 0L
+        // ★ zv-fix98i：调用方追踪（放 companion：onStop 拿不到 request，只能用最近一次归属）
+        @Volatile var lastCaller = "?"
+        @Volatile var lastRequestAt = 0L
     }
+
+    /** ★ zv-fix98i：从 SynthesisRequest 解析调用方包名（uid → 包名），失败回退 uid 数字。 */
+    private fun resolveCaller(request: android.speech.tts.SynthesisRequest): String = try {
+        val uid = request.callerUid
+        val name = packageManager.getNameForUid(uid)
+        if (!name.isNullOrBlank()) name else "uid$uid"
+    } catch (_: Throwable) { "?" }
 
     /** 当前已注册的全部引擎（微软内置恒在 + 已导入的外部语音包引擎） */
     private val engines: List<TtsEngine>
@@ -723,6 +262,8 @@ class TtsService : TextToSpeechService() {
         return when (engine.code) {
             "sougou" -> 16000
             "microsoft" -> 24000
+            // ★ zv-fix99：mili-tts 模型固定输出 24kHz 单声道 PCM16
+            "mili" -> 24000
             else -> runCatching {
                 com.mtts.app.util.TtsVoicesCache.get(engine).firstOrNull()?.sampleRate
                     .takeIf { it != null && it > 0 } ?: 24000
@@ -767,6 +308,8 @@ class TtsService : TextToSpeechService() {
         // acquireLocks()
         // 前台化（对齐 MultiTTS 在 onCreate 完成 startForeground，而非 onStartCommand）
         startInForeground()
+        // ★ zv-fix87：自建播放管线（AudioTrack/播放线程）整段取消，不再预建。
+        //   官方写法下真实 PCM 由框架 callback 消费（speak→框架播放器 / synthesizeToFile→框架写 WAV）。
     }
 
     /**
@@ -869,12 +412,14 @@ class TtsService : TextToSpeechService() {
             userStopped = true
             lastStopTime = android.os.SystemClock.elapsedRealtime()
             generation++
-            cancelBgmIdleTimer()
             stopBgmPlayer()
+            // ★ zv-fix91：销毁时彻底释放独立音轨（zv-fix92 加异常隔离，绝不影响销毁流程）
+            try { BgmPlayer.release() } catch (t: Throwable) {
+                MttsLog.e(TAG, "bgm release 失败（已隔离）: ${t.message}", t)
+            }
             releaseLocks()
             synthPool.shutdownNow()
         }
-        releasePlayback()
         try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
         super.onDestroy()
     }
@@ -928,6 +473,12 @@ class TtsService : TextToSpeechService() {
     }
 
     override fun onGetDefaultVoiceNameFor(lang: String, country: String, variant: String): String {
+        // ★ 用户在设置里显式指定的系统默认音色优先（语言不匹配也尊重用户选择）
+        val fixed = com.mtts.app.util.AppPrefs.getSystemDefaultVoice()
+        if (fixed.isNotBlank()) {
+            val (eng, _) = resolveVoice(fixed)
+            if (eng != null) return fixed
+        }
         val voices = TtsVoiceInventory.actualVoices()
         val match = TtsLocaleSupport.bestMatch(lang, country, variant, voices.map { it.locale }.distinctBy { it.id })
             ?: return ""
@@ -1064,50 +615,57 @@ class TtsService : TextToSpeechService() {
         // ★ 新请求开始：复位停止标记（仅当代际一致——onStop 已递增过代际的旧请求不在此列，
         //   它们靠 generation != myGen 退出；否则停止后所有新请求都会被残留的 stoppedFlag 秒杀，
         //   外部 App 重发 → 立即中断 → 再重发 → 请求洪水）。
-        // ★ 新请求到达：取消上一次 done 之后挂上的「延时停止」，接着无缝播放
-                cancelPendingPlayStop()
+        // ★ zv-fix87：自建播放管线已删除，不再需要 cancelPendingPlayStop / pausedByStop
                 if (generation == myGen) stoppedFlag = false
         var started = false
         var hasSpeechAudio = false
         var bgmHadError = false
             // ★ 每个请求分配唯一序号 #N，贯穿本章内所有日志，便于按请求追踪生命周期
             val reqNo = reqCounter.incrementAndGet()
-            // ★ 音效：同步最新配置到 SoundEffectManager（BGM/音效开关、音量、注册表）
-            SoundEffectManager.bgmEnabled = AppPrefs.isBgmEnabled()
-            SoundEffectManager.bgmPath = AppPrefs.getBgmPath()
-            SoundEffectManager.bgmVolume = AppPrefs.getBgmVolume()
-            SoundEffectManager.sfxEnabled = AppPrefs.isSfxEnabled()
-            SoundEffectManager.sfxVolume = AppPrefs.getSfxVolume()
-            SoundEffectManager.sfxMap = AppPrefs.loadSfxMap().toMap()
+            val reqT0 = android.os.SystemClock.elapsedRealtime()
+            // ★ 立即 callback.start：旧实现要等预处理+BGM prepare+首段合成全部
+            //   完成才 start，冷启动首句耗时最长，外部阅读器等不到 onStart
+            //   会超时跳到下一句，表现为「第一句不见了，后面的能听到」。
+            //   先 start 并给框架 20ms 静音占位，真实音频仍走自建管线。
+            if (callback.start(24000, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
+                MttsLog.w(TAG, "REQ #$reqNo ✗ callback.start 失败（入口）")
+                return
+            }
+            started = true
+            try {
+                val sil = silencePcm(20)
+                callback.audioAvailable(sil, 0, sil.size)
+            } catch (_: Throwable) {
+            }
+            // ★ zv-fix98i：记录调用方身份（解决「stop 有没有发」分不清是哪个客户端的问题）
+            val caller = resolveCaller(request)
+            lastCaller = caller
+            lastRequestAt = android.os.SystemClock.elapsedRealtime()
+            MttsLog.i(TAG, "REQ #$reqNo recv caller=$caller text=\"${rawText.replace("\"", "'")}\" voice=$rawVoiceName")
+            // ★ zv-fix87：配置同步与 BGM 混音统一走 AudioMix（与应用内链路同一实现）
+            AudioMix.syncConfig()
             try {
                 // ★ 发热修复：按需获取 WakeLock，合成完即释放，不长期占锁
                 acquireLocks(myGen)
-                // ★ BGM：prepare 在后台队列线程做；代际失效时不会在 onStop 后迟到启动。
+                // ★ zv-fix91：BGM 独立音轨同步开门（内部有代际校验，早于首个 chunk 生效）
                 startBgmPlayer(myGen)
-                // ★ 新请求开始：取消上一请求留下的空闲定时器（避免上个请求完成时设置的
-                //   5s 定时器在本次请求合成中途触发，误停 BGM）；本次完成后会重新设置。
-                cancelBgmIdleTimer()
+                // ★ zv-fix91：空闲定时器已废除——BGM 启停只由请求与 onStop/onDestroy 决定。
                 // ★ 延时路由 + 预处理全部移到工作线程（框架线程已立即返回，不再阻塞）
-                // ★ 外部参数自适应（用户规则：不猜语义，锚定基准后按相对变化跟随）
-                //   首条规则：无论外部初始参数是什么（200/0.5/100/…），首次收到的值 = 基准 1x，正常输出；
-                //   外部之后有调整 → 我们按 当前值/基准 跟着调（语速/音量/音调三条都如此）。
-                anchorExternalParams(rate.toFloat(), volumeRaw, pitchRaw.toFloat())
-                // 语速：纯比值（首次任意值=1x；之后按相对比例走）
-                val speed = if (useExternal && extRateBase > 0f)
-                                (rate / extRateBase).coerceIn(0.25f, 4f)
+                // ★ zv-fix90：外部参数回归 AOSP 标准绝对语义（废除「首次值锚定为 1x」的相对跟随）。
+                //   旧锚定规则会把用户在客户端预设的绝对值吃掉：用户设 2x → 客户端首发 rate=200
+                //   → 被锚定为基准 1x → 听到正常语速，表现为「外部参数没有生效」。
+                //   标准语义（AOSP TextToSpeech 规范）：speechRate 100=1x / pitch 100=±0 / 音量 1.0=1x。
+                //   兼容非标准客户端：rate 在 1..24 视为直接倍率（如 2 → 2x）；音量 >1.5 视为百分制。
+                // 语速（绝对值即语义）
+                val speed = if (rate in 1..24) rate.toFloat().coerceIn(0.25f, 4f)
                             else (rate / 100f).coerceIn(0.25f, 4f)
-                // 音量：同样纯比值（首次任意值=1x 基准；外部调到 1.5x 我们就 1.5x）
-                //   100 分制与 0..1 float 制都兼容（比值与单位无关）
-                val volume = if (useExternal && extVolBase > 0f && volumeRaw > 0f)
-                                (volumeRaw / extVolBase).coerceIn(0f, 2f)
-                            else {
-                                val volumeNorm = if (volumeRaw > 1.5f) volumeRaw / 100f else volumeRaw
-                                if (volumeNorm <= 0f) 1f else volumeNorm.coerceIn(0f, 2f)
-                            }
-                // 音调：同样锚定 -> 倍率（首次=0 基准；外部调到 1.2x → +0.2）
-                val pitch = if (useExternal && extPitchBase > 0f)
-                                ((pitchRaw / extPitchBase) - 1f).coerceIn(-1f, 1f)
-                            else ((pitchRaw - 100) / 100f).coerceIn(-1f, 1f)
+                // 音量（0..1 浮点为标准；>1.5 按百分制换算）
+                val volume = run {
+                    val v = if (volumeRaw > 1.5f) volumeRaw / 100f else volumeRaw
+                    if (v <= 0f) 1f else v.coerceIn(0f, 2f)
+                }
+                // 音调（100 = ±0）
+                val pitch = ((pitchRaw - 100) / 100f).coerceIn(-1f, 1f)
                 val appSpeed = AppPrefs.getGlobalSpeed() ?: 1f
                 val appPitch = AppPrefs.getGlobalPitch() ?: 0f
                 val appVolume = AppPrefs.getGlobalVolume() ?: 1f
@@ -1115,19 +673,30 @@ class TtsService : TextToSpeechService() {
                 val finalPitch = if (useExternal) pitch else appPitch.coerceIn(-1f, 1f)
                 // ★ 补齐全局音量：与语速/音调对称，使用外部开关关闭时改用本 app 全局音量
                 val finalVolume = if (useExternal) volume else appVolume.coerceIn(0f, 2f)
+                // ★ zv-fix98n：BGM/音效跟随 TTS 音量 —— 本轮有效语音音量写入混音倍率，
+                //   BgmPlayer（独立音轨）/音效混入的增益会乘上该值。
+                SoundEffectManager.ttsVolume = finalVolume
 
                 // 多引擎路由（走音色缓存）
                 val rawVoice = if (rawVoiceName.isNotBlank()) rawVoiceName
-                    else com.mtts.app.util.TtsVoicesCache.get(
-                        engines.firstOrNull { it.code == "microsoft" } ?: engines.first()
-                    ).firstOrNull()?.shortName ?: "zh-CN-YunxiNeural"
+                    else {
+                        // ★ 系统默认音色兜底顺序：用户显式设置 > 引擎默认列表首个 > 硬编码
+                        com.mtts.app.util.AppPrefs.getSystemDefaultVoice().takeIf { it.isNotBlank() }
+                            ?.let { pref ->
+                                val (e, _) = resolveVoice(pref)
+                                if (e != null) pref else null
+                            }
+                            ?: com.mtts.app.util.TtsVoicesCache.get(
+                                engines.firstOrNull { it.code == "microsoft" } ?: engines.first()
+                            ).firstOrNull()?.shortName ?: "zh-CN-YunxiNeural"
+                    }
                 val (engine, voiceName) = resolveVoice(rawVoice)
                 val targetEngine = engine ?: engines.firstOrNull { it.code == "microsoft" }
                     ?: engines.firstOrNull()
                 if (targetEngine == null) {
                     MttsLog.w(TAG, "REQ #$reqNo ✗ 无可用引擎")
                     bgmHadError = true
-                    if (callback.start(24000, AudioFormat.ENCODING_PCM_16BIT, 1) == TextToSpeech.SUCCESS) callback.error()
+                    try { callback.error() } catch (_: Throwable) {}
                     return
                 }
                 val finalVoice = voiceName.ifBlank {
@@ -1218,7 +787,7 @@ class TtsService : TextToSpeechService() {
                 val dialogSegs = com.mtts.app.util.DialogFeature.process(text, { ec ->
                     val eng = EngineRegistry.get(ec)
                     if (eng != null) com.mtts.app.util.TtsVoicesCache.get(eng) else emptyList()
-                }, engineForJob.code, finalVoice)
+                }, engineForJob.code, finalVoice, engineForJob.code, finalVoice)
                 val dialogue: List<com.mtts.app.util.DialogSeg> = dialogSegs ?: listOf(
                     com.mtts.app.util.DialogSeg(text, true, "", engineForJob.code, finalVoice, finalSpeed, finalVolume, finalPitch))
                 // ★ 拦截提示：对话功能把克隆/sherpa 换掉时，日志里必须留痕。
@@ -1372,12 +941,27 @@ class TtsService : TextToSpeechService() {
                                     "speaker=${seg.speaker}  eng=${prep.engine.code}:${prep.voice}  " +
                                     "speed=${"%.2f".format(prep.speed)} vol=${"%.2f".format(prep.volume)} pitch=${"%.2f".format(prep.pitch)}  " +
                                     "text=\"$logText\"")
-                            val segPcm = try {
+                            var segPcm = try {
                                 runBlocking { prep.engine.synthesize(prep.cleanText, prep.voice, prep.speed, 1.0f, prep.pitch) }
                             } catch (ex: Exception) {
-                                MttsLog.w(TAG, "REQ #$reqNo seg[${idx + 1}] ✗ 合成失败跳过: ${ex.message}")
+                                MttsLog.w(TAG, "REQ #$reqNo seg[${idx + 1}] ✗ 合成失败: ${ex.message}")
                                 ByteArray(0)
                             }
+                            if (segPcm.isEmpty() && generation == myGen && !stoppedFlag) {
+                                // 首段/旁白段音色被屏蔽、引擎与音色不匹配或冷启动
+                                // 首次合成为空时，不能静默跳过整句：用默认引擎音色重试。
+                                MttsLog.w(TAG, "REQ #$reqNo seg[${idx + 1}] 空音频，用默认 ${engineForJob.code}:$finalVoice 重试")
+                                segPcm = try {
+                                    runBlocking {
+                                        engineForJob.synthesize(prep.cleanText, finalVoice, prep.speed, 1.0f, prep.pitch)
+                                    }
+                                } catch (ex: Exception) {
+                                    MttsLog.w(TAG, "REQ #$reqNo seg[${idx + 1}] ✗ 默认音色重试失败: ${ex.message}")
+                                    ByteArray(0)
+                                }
+                            }
+                            MttsLog.i(TAG, "REQ #$reqNo seg[${idx + 1}] synth bytes=${segPcm.size} " +
+                                "elapsed=${android.os.SystemClock.elapsedRealtime() - reqT0}ms")
                             if (stoppedFlag || generation != myGen) break
                             if (segPcm.isEmpty()) {
                                 var alive = true
@@ -1427,11 +1011,14 @@ class TtsService : TextToSpeechService() {
                     }
                 }, synthPool)
 
-                // ── 输出端：把 PCM 投给自己的 AudioTrack 播放链路，并让框架立刻收尾
-                //   ★ 关键：不调用 callback.audioAvailable 播放真实音频，
-                //     只给框架一小段静音占位（保证 start/done 时序合法），
-                //     这样 done() 在本请求合成完就返回，阅读器立即翻页。
+                // ── 输出端：官方写法——真实 PCM 全量交给框架 callback。
+                //   speak 场景框架负责播放（audioAvailable 阻塞写=天然流控），
+                //   synthesizeToFile 场景框架负责写 WAV 文件（不外放）。
+                //   自建 AudioTrack 旁路已取消：不再 enqueuePlay，不再自己背压。
                 var producedAny = false
+                var producedBytes = 0L
+                val maxBuf = try { callback.maxBufferSize } catch (_: Throwable) { 8192 }
+                    .coerceAtLeast(1024)
                 while (true) {
                     if (generation != myGen) {
                         MttsLog.w(TAG, "REQ #$reqNo ⏹ 停止中断（剩余段跳过）")
@@ -1464,8 +1051,31 @@ class TtsService : TextToSpeechService() {
                         } catch (_: Throwable) {
                         }
                     }
-                    enqueuePlay(chunk)
+                    if (!producedAny) {
+                        MttsLog.i(TAG, "REQ #$reqNo first-pcm bytes=${chunk.size} " +
+                            "elapsed=${android.os.SystemClock.elapsedRealtime() - reqT0}ms")
+                    }
+                    // ★ zv-fix91：BGM 已是独立音轨（BgmPlayer），语音流不再混音，
+                    //   直接把引擎 PCM 交给框架——省掉每块的 ShortArray 混算。
+                    // ★ 官方写法：真实音频全部交给框架（不 enqueuePlay / 不自建播放）
+                    var off = 0
+                    while (off < chunk.size) {
+                        val n = minOf(maxBuf, chunk.size - off)
+                        val ret = try {
+                            callback.audioAvailable(chunk, off, n)
+                        } catch (t: Throwable) {
+                            MttsLog.w(TAG, "REQ #$reqNo audioAvailable 异常: ${t.message}")
+                            TextToSpeech.ERROR
+                        }
+                        if (ret != TextToSpeech.SUCCESS) {
+                            MttsLog.w(TAG, "REQ #$reqNo ✗ 框架拒收音频（offset=$off），停止输出")
+                            producer.cancel(true)
+                            return
+                        }
+                        off += n
+                    }
                     producedAny = true
+                    producedBytes += chunk.size
                 }
                 if (producedAny) hasSpeechAudio = true
                 if (generation != myGen || stoppedFlag) {
@@ -1497,44 +1107,21 @@ class TtsService : TextToSpeechService() {
                     return
                 }
                 consecutiveEmptyReqs = 0
-                MttsLog.i(TAG, "REQ #$reqNo done  bytes=$totalBytes  " +
-                        "dur=${totalBytes * 1000L / (24000 * 2L)}ms  voice=${engineForJob.code}:$finalVoice")
-                // 正常完成后 BGM 保持播放（外部朗读每句一次请求，跨句必须连续）；
-                // 由 onStop() 或异常/无语音路径（finally 的 bgmHadError）负责停止。
-                // ★ BGM 空闲自动停止兜底：每次请求完成都重置空闲定时器，
-                //   超过 BGM_IDLE_TIMEOUT_MS 仍无新请求 → 自动停 BGM。
-                //   覆盖三类场景：
-                //   ① 系统试听（GET_SAMPLE_TEXT 只触发一次，后续多次试听不再有标志位）→ 试听间隙/结束自动停
-                //   ② 外部阅读器停发请求但未调 onStop() → 不再无限播到 onDestroy
-                //   ③ onStop() 正常路径仍立即停（见 onStop），定时器只是兜底
+                MttsLog.i(TAG, "REQ #$reqNo done  bytes=$producedBytes  " +
+                        "dur=${producedBytes * 1000L / (24000 * 2L)}ms  voice=${engineForJob.code}:$finalVoice")
+                // ★ zv-fix91：正常完成后 BGM 保持播放（独立音轨完全跟随 TTS，
+                //   句间空隙/翻页间隙不断），由 onStop()/onDestroy() 暂停。
+                //   ★ zv-fix98：但部分客户端（输入法/阅读器）说完话从不调 onStop，
+                //   BGM 会永远播下去 → 恢复空闲兜底（30s，新请求到来即取消；
+                //   翻页间隙远小于 30s，不会复发「断句」老问题）。
+                scheduleBgmIdleWatchdog()
                 if (isPreview) {
-                    MttsLog.d(TAG, "REQ #$reqNo 系统试听 → 重置空闲定时器（${BGM_IDLE_TIMEOUT_MS / 1000}s 后自动停）")
                     GetSampleTextActivity.clearPreview()
                 }
-                restartBgmIdleTimer(myGen, isPreview)
-                // ★★ 播放节流：等播放队列消化到预读窗口以内，再回报 done。
-                //
-                //   为什么必须放在 done() 之前：
-                //   外部阅读器是「收到 done 就翻页」的。若 done 立刻返回，页码就按
-                //   合成速度往前跳，而声音按播放速度走 —— 表现为「第一句还没读完
-                //   已经跑到下一页」。所以 done 的时机必须被播放进度约束住。
-                //
-                //   为什么现在不会变成「无限加载」：
-                //   旧实现是 while(true) 且只认播放头，而 scheduleStopPlayback 的
-                //   400ms 延时停止会 pause() AudioTrack，播放头随即冻结，
-                //   积压值永远降不下来 → 循环永不出 → done 永不返回 →
-                //   阅读器超时重发 → 请求风暴。
-                //   现在 awaitPlayBackpressure 带了三重护栏：
-                //     ① Track 非 PLAYSTATE_PLAYING 立即放行
-                //     ② 播放头停滞超过 1s 立即放行
-                //     ③ 总等待超过 PLAY_BACKPRESSURE_MAX_MS 立即放行
-                //   任何异常态都在有限时间内放行，done 必定返回。
-                awaitPlayBackpressure(myGen, reqNo)
+// ★ 官方写法：不做自建背压，done 由框架流控自然到达（audioAvailable
+                //   在 speak 场景会阻塞到播放消费完，天然节流；文件场景写完即回）。
                 callback.done()
-                MttsLog.i(TAG, "REQ #$reqNo done→框架已返回（音频仍在自建管线播放）bytes=$totalBytes")
-                // ★ 兜底：若之后没有新请求（真实结束/用户停止），延时 flush 播放队列。
-                //   新请求到来会 cancelPendingPlayStop()，因此翻页不会被打断。
-                scheduleStopPlayback()
+                MttsLog.i(TAG, "REQ #$reqNo done→框架已返回（真实音频已全量交框架）bytes=$producedBytes")
             } catch (e: Exception) {
                 // ★ RejectedExecutionException（synthPool 已 terminated，onDestroy 后外部 App 仍在发请求）
                 //   不当异常处理——不停 BGM，不调 callback.error()，直接静默退出
@@ -1562,20 +1149,26 @@ if (e is java.util.concurrent.RejectedExecutionException) {
     }
 
     override fun onStop() {
-        MttsLog.i(TAG, "STOP 收到外部停止 → 代际递增 + 延时停播放（给翻页留接续窗口）")
+        // ★ zv-fix98i：STOP 日志附带最近一次请求的调用方（onStop 无法直接拿到 caller，
+        //   用 lastCaller 归属；间隔 >5s 视为归属不可靠，标注 ?）
+        val elapsed = android.os.SystemClock.elapsedRealtime() - lastRequestAt
+        val who = if (elapsed <= 5_000L) lastCaller else "$lastCaller?"
+        MttsLog.i(TAG, "STOP 收到外部停止（caller=$who）→ 代际递增 + 延时停播放（给翻页留接续窗口）")
         synchronized(requestStateLock) {
             stoppedFlag = true
             userStopped = true
             lastStopTime = android.os.SystemClock.elapsedRealtime()
             generation++
-            cancelBgmIdleTimer()
             stopBgmPlayer()
             releaseLocks()
-            synthPool.shutdownNow()
+            // ★ 不再 shutdownNow 合成线程池：
+            //   阅读器翻页常见时序是 recv(#N) → stop() → start(#N)，
+            //   若此处关池，#N 在入口重建之后才提交任务 → RejectedExecutionException
+            //   → 请求被静默丢弃 → 阅读器等超时 → 报「TTS 引擎不可用」。
+            //   停止语义由 stoppedFlag + generation++ 完整承担（旧请求在段边界自行退出），
+            //   池本身是常驻守护线程，服务整个生命周期内保留即可。
         }
-        // ★ 不立即 flush：部分阅读器翻页流程是 stop() → speak() 下一页。
-        //   给 400ms 接续窗口，新请求一到就取消停止、继续播；
-        //   真停止则窗口后 flush 清队列。
-        scheduleStopPlayback(400L)
+        // ★ zv-fix87：官方写法下没有自建 AudioTrack，停止语义完全由
+        //   stoppedFlag + generation++ 承担（框架自身会停掉它的播放器/WAV）。
     }
 }

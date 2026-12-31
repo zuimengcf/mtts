@@ -67,7 +67,7 @@ class OfflineBaiduEngine : TtsEngine {
         text: String, voice: String,
         speed: Float, volume: Float, pitch: Float
     ): ByteArray {
-        MttsLog.d("BdTTS", "synthesize", mapOf("text" to text.take(20), "voice" to voice))
+        MttsLog.d("BdTTS", "synthesize", mapOf("text" to MttsLog.full(text), "voice" to voice))
         val dir = engineRoot
         if (!dir.isDirectory) throw RuntimeException("外部百度语音包缺失: $dir (请导入)")
 
@@ -293,7 +293,11 @@ class OfflineBaiduEngine : TtsEngine {
             //   - rel=0.5（UI 25）→ 5.0（半速/半音量）
             //   - rel=1.5（UI 75）→ 截断 10.0（百度满格即上限）
             //   - 音调保持 5.0 + pitch×5.0（0 基准=5 中间值，用户未反馈异常）
-            val relSpeed = if (speed > 0f && speed != 1.0f) speed else speakerSpeed
+            // ★ zv-fix98m2：百度也接入相对倍率语速校准（与微软/搜狗同一方案，各引擎以自身
+            //   speed=1.0 为基准）。实测百度旧线性映射 0.6x 时长 5.65s，按自身 0.6 倍率
+            //   应为 6.90s，偏快约两成；>1x 受 spdF=10 硬上限钳制仍顶格（用户已确认不追）。
+            val calSpeed = com.mtts.app.util.SpeedCalibration.calibrate("bdetts", speed)
+            val relSpeed = if (calSpeed > 0f && calSpeed != 1.0f) calSpeed else speakerSpeed
             // ★ 音量修复（HTTP 实测）：百度 SDK bdTTSSetParamFloat(handle,1,volF=5.0×rel) 完美线性
             //   （rel 0.4→volF2.0/peak 8711、1.8→volF9.0/peak 22402，单调递增无死区）。
             //   原代码 `volume != 1.0f ? volume : speakerVolume` 在用户未自定义音量（默认 1.0）时
@@ -401,7 +405,7 @@ class OfflineBaiduEngine : TtsEngine {
         return ""
     }
 
-    /** 复制 .so 到 app 内部 filesDir/lib 并按依赖顺序加载 */
+    /** 复制 .so 到 app 内部 filesDir/lib 并按依赖顺序加载（已加载的库不重复覆盖） */
     private fun loadBaiduLibs(dir: File) {
         val libDir = NativeSoLoader.privateLibDir ?: throw RuntimeException("私有库目录不可用")
         libDir.mkdirs()
@@ -411,8 +415,18 @@ class OfflineBaiduEngine : TtsEngine {
             "libc++_shared.so", "libBDSpeechDecoder_V1.so",
             "libbd_etts.so", "libbd_ettm.so", "libbd_ettf.so")
         for (name in all) {
+            val key = name.removePrefix("lib").removeSuffix(".so")
+            if (synchronized(loadedLibs) { loadedLibs.contains(key) }) continue
             val src = File(srcDir, name)
-            if (src.isFile) src.copyTo(File(libDir, name), overwrite = true)
+            val dst = File(libDir, name)
+            if (!src.isFile) continue
+            if (dst.isFile && dst.length() == src.length()) continue
+            try {
+                src.copyTo(dst, overwrite = true)
+            } catch (t: Throwable) {
+                MttsLog.w("BdTTS", "stage $name failed: ${t.message}")
+                if (!dst.isFile) throw RuntimeException("百度库 staging 失败: $name (${t.message})")
+            }
         }
         for (name in all) {
             val key = name.removePrefix("lib").removeSuffix(".so")

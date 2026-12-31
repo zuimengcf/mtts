@@ -6,7 +6,6 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
-import android.media.MediaPlayer
 import com.mtts.app.MttsApplication
 import com.mtts.app.R
 import com.mtts.app.engine.AudioEvent
@@ -64,6 +63,7 @@ enum class SettingsItem(val label: String, val desc: String) {
     ENGINES("引擎设置", "管理已注册的 TTS 引擎"),
     VOICE_PACKS("语音包", "离线语音包资源管理"),
     CLONE_VOICE("克隆音色", "导入音频，零样本克隆任意音色"),
+    SYSTEM_VOICE("系统默认音色", "外部 App 经系统 TTS 朗读时（未指定音色）使用的音色"),
     MODEL_DOWNLOAD("Sherpa 模型下载", "下载 Matcha / Kokoro / MeloTTS 扩展模型"),
     DIALOG_FEATURE("对话功能", "旁白 / 角色 / 声音分组 / 情感"),
     PREPROCESS("文本预处理", "文字替换 / 多音字"),
@@ -164,6 +164,49 @@ class MainViewModel : ViewModel() {
 
     /** 播放停止请求标志（stopDialog 置 true 打断逐行播放循环） */
     @Volatile private var stopRequested = false
+
+    // ★ 自建 AudioTrack 绕过了框架播放器，必须自己申请音频焦点：
+    //   否则外部 App / 系统提示音持有焦点时，本 App 的“播放”会被压音甚至静音
+    //   （TtsService 侧已有同样逻辑，这里此前缺失）。
+    private var audioFocusRequest: android.media.AudioFocusRequest? = null
+    @Volatile private var audioFocusHeld = false
+
+    private fun requestAudioFocusForPlayback() {
+        if (audioFocusHeld) return
+        val ctx = MttsApplication.ctx() ?: return
+        try {
+            val am = ctx.getSystemService(android.content.Context.AUDIO_SERVICE) as AudioManager
+            val req = audioFocusRequest ?: android.media.AudioFocusRequest.Builder(
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+            ).setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            ).setOnAudioFocusChangeListener { change ->
+                if (change == AudioManager.AUDIOFOCUS_LOSS ||
+                    change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                    audioFocusHeld = false
+                }
+            }.build().also { audioFocusRequest = it }
+            val result = am.requestAudioFocus(req)
+            audioFocusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            MttsLog.d("Vm", "audio focus result=$result")
+        } catch (t: Throwable) {
+            MttsLog.w("Vm", "audio focus request failed: ${t.message}")
+        }
+    }
+
+    private fun abandonAudioFocusForPlayback() {
+        if (!audioFocusHeld) return
+        audioFocusHeld = false
+        val ctx = MttsApplication.ctx() ?: return
+        try {
+            val am = ctx.getSystemService(android.content.Context.AUDIO_SERVICE) as AudioManager
+            audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+        } catch (_: Throwable) {
+        }
+    }
 
     // ---------------- 音效误触发抑制 ----------------
     // 反屏蔽词清单已持久化到 AppPrefs（设置页可增删改、首启播种默认值），此处不再硬编码
@@ -478,7 +521,7 @@ class MainViewModel : ViewModel() {
         }
 
         MttsLog.d("Vm", "synthesize", mapOf(
-            "engine" to engine.code, "voice" to voice, "text" to text.take(20)))
+            "engine" to engine.code, "voice" to voice, "text" to MttsLog.full(text)))
 
         viewModelScope.launch {
             _uiState.value = state.copy(synthesizing = true, error = null, audioReady = false)
@@ -492,12 +535,15 @@ class MainViewModel : ViewModel() {
                 val clean = TextPreprocessor.stripAllMarkers(text)
                 val effVol = (vol * volMark).coerceIn(0f, 2f)
                 val effPit = (pit + pitMark).coerceIn(-1f, 1f)
+                // ★ zv-fix98n：BGM/音效跟随 TTS 音量
+                com.mtts.app.util.SoundEffectManager.ttsVolume = effVol
                 // ★ ZipVoice：不再「先合成完再播」，直接边合成边出声。
                 //   首音延迟从「整段时长」降到「第一小段时长」，长文本差别最大。
                 if (engine.code == "zipvoice") {
                     MttsLog.d("Vm", "synthesize stream engine=zipvoice")
                     stopRequested = false
                     _uiState.value = _uiState.value.copy(playing = true)
+                    startBgmLoop()
                     withContext(Dispatchers.IO) {
                         playStream(
                             engine = engine,
@@ -511,6 +557,7 @@ class MainViewModel : ViewModel() {
                             },
                         )
                     }
+                    stopBgmLoop()
                     _uiState.value = _uiState.value.copy(
                         synthesizing = false, playing = false, audioReady = false
                     )
@@ -626,6 +673,8 @@ class MainViewModel : ViewModel() {
                     val clean = TextPreprocessor.stripAllMarkers(text)
                     val effVol = vol.coerceIn(0f, 2f)
                     val effPit = pit.coerceIn(-1f, 1f)
+                    // ★ zv-fix98n：BGM/音效跟随 TTS 音量
+                    com.mtts.app.util.SoundEffectManager.ttsVolume = effVol
 
                     // ★ 对话功能：分段 → 逐段合成（各角色音色）→ 拼接 PCM（对齐 TtsService 链路）
                     val dialogSegs = com.mtts.app.util.DialogFeature.process(text, { ec ->
@@ -652,7 +701,7 @@ class MainViewModel : ViewModel() {
                             //   不再回退 config 出厂音量——各引擎出厂响度差异极大（微软 2.0/百度 1.2），
                             //   混播会把「出厂差异」放大成「对白比旁白/朗读小」。
                             val segUserVol = AppPrefs.getVoiceVolume(segVoice) ?: 1f
-                            MttsLog.d("Vm", "playAudio seg[${idx + 1}/${dialogSegs.size}] ${if (seg.isSpeech) "对白" else "旁白"} speaker=${seg.speaker} eng=${segEngine.code}:$segVoice text=${segClean.take(20)}")
+                            MttsLog.d("Vm", "playAudio seg[${idx + 1}/${dialogSegs.size}] ${if (seg.isSpeech) "对白" else "旁白"} speaker=${seg.speaker} eng=${segEngine.code}:$segVoice text=${MttsLog.full(segClean)}")
                             val segPcm = try {
                                 synthesizeWithTimeout(segEngine, segVoice, segSpd, 1.0f, segPit, segClean)
                             } catch (e: Exception) {
@@ -675,6 +724,8 @@ class MainViewModel : ViewModel() {
                         val pitMark = TextPreprocessor.extractPitchAdjust(text)
                         val effVol2 = (vol * volMark).coerceIn(0f, 2f)
                         val effPit2 = (pit + pitMark).coerceIn(-1f, 1f)
+                        // ★ zv-fix98n：BGM/音效跟随 TTS 音量
+                        com.mtts.app.util.SoundEffectManager.ttsVolume = effVol2
                         // ★ ZipVoice 走流式：native 边生成边回调，首块合成完即出声，
                         //   不必等整段（长文本差别最大）。停顿标记按块顺序追加。
                         if (engine.code == "zipvoice") {
@@ -740,6 +791,7 @@ class MainViewModel : ViewModel() {
         try { oldTrack?.pause() } catch (_: Throwable) {}
         try { oldTrack?.flush() } catch (_: Throwable) {}
         track = null
+        abandonAudioFocusForPlayback()
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 try { oldTrack?.release() } catch (_: Throwable) {}
@@ -926,115 +978,30 @@ class MainViewModel : ViewModel() {
      * 配置关闭/文件未配置时原样返回。
      */
     private fun applySoundFx(pcm24k: ByteArray, sfxItems: List<com.mtts.app.util.TextPreprocessor.SfxAt>): ByteArray {
-        val ctx = MttsApplication.ctx() ?: return pcm24k
-        // 同步配置
-        com.mtts.app.util.SoundEffectManager.bgmEnabled = AppPrefs.isBgmEnabled()
-        com.mtts.app.util.SoundEffectManager.bgmPath = AppPrefs.getBgmPath()
-        com.mtts.app.util.SoundEffectManager.bgmVolume = AppPrefs.getBgmVolume()
-                com.mtts.app.util.SoundEffectManager.sfxEnabled = AppPrefs.isSfxEnabled()
-        com.mtts.app.util.SoundEffectManager.sfxVolume = AppPrefs.getSfxVolume()
+        // ★ zv-fix87：统一走 AudioMix（与系统 TTS 链路同一实现、同一 BGM 全局位置）。
+        //   AudioMix.apply = 同步配置 → 混 sfx → 混 BGM（循环位置跨句连续）。
         com.mtts.app.util.SoundEffectManager.sfxMap = cachedSfxMap()
-
-        var bytes = pcm24k
-        // ★ BGM 不再逐句混入：改由常驻 BGM AudioTrack 并行循环播放（见 startBgmLoop），
-        //   句间合成等待期间 BGM 也连续；此处只负责 ⟨sfx:⟩ 短音效混入
-        // 2) 音效标记混入（按标记位置比例映射，回退 0.2s 对齐开口瞬间）
-        if (com.mtts.app.util.SoundEffectManager.sfxEnabled && sfxItems.isNotEmpty()) {
-            var samples = bytesToShorts(bytes)
-            for (item in sfxItems) {
-                val sfx = com.mtts.app.util.SoundEffectManager.getSfxPcm(ctx, item.name)
-                if (sfx != null) {
-                    val at = ((samples.size - 1) * item.at - 4800).toInt()
-                        .coerceIn(0, samples.size - 1)
-                    samples = com.mtts.app.util.SoundEffectManager.mixSfx(
-                        samples, at, sfx, com.mtts.app.util.SoundEffectManager.sfxVolume)
-                }
-            }
-            bytes = shortsToBytes(samples)
-        }
-        return bytes
+        return com.mtts.app.util.AudioMix.apply(pcm24k, sfxItems)
     }
 
-    /** BGM 全局样本偏移（应用内播放路径，跨次播放连续） */
-    private var bgmOffsetSamples = 0
+    // ---------------- BGM（已并入语音管道）----------------
+    // ★ 独立 MediaPlayer BGM 已删除：App 内播放与系统 TTS 统一走
+    //   「BGM PCM 混入语音数据 → 同一条 AudioTrack 输出」（见 applySoundFx / AudioMix）。
+    //   只保留一份配置（音效设置页的 BGM 开关/文件/音量），一份解码缓存。
 
-    // ---------------- 连续 BGM 播放器 ----------------
-    // ★ 用 MediaPlayer 独立播放 BGM：与语音 PCM 管线完全解耦，
-    //   系统音频焦点自动混音，setLooping(true) 无缝循环。
-    //   语音怎么停顿/合成等待/被停，BGM 都连续不断。
-
-    @Volatile private var bgmPlayer: MediaPlayer? = null
-    private val bgmLoopLock = Any()
-
-    /** 启动独立 BGM 播放（已启动则忽略；未启用 BGM/未选文件则不启动） */
+    /** 开 BGM 混音门 + 后台预热解码（AudioMix 统一实现） */
     private fun startBgmLoop() {
-        val ctx = MttsApplication.ctx() ?: return
-        if (!AppPrefs.isBgmEnabled()) return
-        val path = AppPrefs.getBgmPath()
-        if (path.isBlank()) return
-        // ★ 锁内只做快速引用交换；prepare()/release() 可能耗时数秒（大文件/损坏文件），
-        //   持锁做会让 stopPlayback 在主线程等锁 → 表现为「先卡死、stop 失效」
-                val old = synchronized(bgmLoopLock) {
-            // ★ 已有实例且未停掉 → 复用（每句调用不应重建，重建才是卡死+音量跳变的根源）
-            if (bgmPlayer != null) return
-            val o = bgmPlayer
-            bgmPlayer = null
-            o
-        }
-        if (old != null) {
-            try { old.pause() } catch (_: Throwable) {}
-            try { old.stop() } catch (_: Throwable) {}
-            try { old.release() } catch (_: Throwable) {}
-        }
-        var mp: MediaPlayer? = null
-        try {
-            val p = MediaPlayer()
-            mp = p
-            p.setDataSource(path)
-            p.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build())
-            p.setLooping(true)
-            p.setVolume(AppPrefs.getBgmVolume(), AppPrefs.getBgmVolume())
-            p.prepare()   // ★ 锁外：可能阻塞数秒
-            p.start()
-        } catch (t: Throwable) {
-            MttsLog.e("Vm", "bgm player failed: ${t.message}")
-            try { mp?.release() } catch (_: Throwable) {}
-            return
-        }
-        // 锁内快速安装（若期间已被 stop 清空且无新实例，则装上；否则丢弃）
-        synchronized(bgmLoopLock) {
-            if (bgmPlayer == null) {
-                bgmPlayer = mp
-                MttsLog.d("Vm", "bgm player start $path")
-            } else {
-                try { mp.release() } catch (_: Throwable) {}
-            }
-        }
+        com.mtts.app.util.AudioMix.allowBgmForApp()
+        MttsApplication.ctx()?.let { com.mtts.app.util.AudioMix.warmupAsync(it) }
     }
 
-    /** 停止并释放独立 BGM 播放 */
+    /** 关 BGM 混音门（停止朗读时同步停 BGM，避免语音停了背景音乐还在循环） */
     private fun stopBgmLoop() {
-        // ★ 锁内只摘引用；pause/stop 快，release 可能阻塞 → 锁外做
-        val mp = synchronized(bgmLoopLock) {
-            val m = bgmPlayer
-            bgmPlayer = null
-            m
-        } ?: return
-        try { mp.pause() } catch (_: Throwable) {}   // 先暂停确保音频焦点释放
-        try { mp.stop() } catch (_: Throwable) {}
-        try { mp.release() } catch (_: Throwable) {}
-        MttsLog.d("Vm", "bgm player stop")
+        com.mtts.app.util.AudioMix.muteBgmForApp()
     }
 
-    /** ★ 音量滑块拖动时实时推给正在播放的 BGM（否则要等下次重建才生效，表现为「音量控制不稳定」） */
-    fun updateBgmVolume(v: Float) {
-        val mp = bgmPlayer ?: return
-        try { mp.setVolume(v, v) } catch (_: Throwable) {}
-    }
+    /** ★ 音量滑块改动即时生效：混入增益每次现读 AppPrefs，无需额外处理。 */
+    fun updateBgmVolume(v: Float) {}
 
     /**
      * 计算一段文本实际生效的音效名列表：
@@ -1192,6 +1159,8 @@ class MainViewModel : ViewModel() {
         pauses: List<Int>,
         onFirstChunk: () -> Unit,
     ) {
+        // ★ zv-fix98n：BGM/音效跟随 TTS 音量（流式链路的当轮有效音量 = gain）
+        com.mtts.app.util.SoundEffectManager.ttsVolume = gain.coerceIn(0f, 2f)
         val playRate = 24000
         val minBuf = AudioTrack.getMinBufferSize(
             playRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
@@ -1246,6 +1215,8 @@ class MainViewModel : ViewModel() {
                             pcm = pcm + sil
                         }
                         pauseIdx++
+                        // ★ zv-fix87：流式链路也统一接入 AudioMix（BGM 混入门 + 全局位置连续）
+                        pcm = try { com.mtts.app.util.AudioMix.mixBgmForApp(pcm) } catch (_: Throwable) { pcm }
                         if (first) {
                             first = false
                             MttsLog.i("Vm", "stream 首块 ${System.currentTimeMillis() - t0}ms " +
@@ -1359,6 +1330,7 @@ class MainViewModel : ViewModel() {
             throw RuntimeException(str(R.string.err_play_failed) + " (AudioTrack init failed $playRate)")
         }
         MttsLog.d("Vm", "audioTrack minBuf=$minBuf buffer=$bufferSize raw=${raw.size} pad=${data.size}")
+        requestAudioFocusForPlayback()
         finalTrack.play()
         MttsLog.d("Vm", "play start", mapOf("rate" to playRate, "srcRate" to srcRateHz, "bytes" to raw.size))
 
@@ -1398,6 +1370,7 @@ class MainViewModel : ViewModel() {
         try { finalTrack.flush() } catch (_: Throwable) {}
         try { finalTrack.release() } catch (_: Throwable) {}
         track = null
+        abandonAudioFocusForPlayback()
     }
 
     /** 播放任意文本（预处理测试用）：用当前引擎 + 当前音色合成播放，不改动 uiState.text */
@@ -1723,7 +1696,7 @@ class MainViewModel : ViewModel() {
                         }
                         MttsLog.d("Dialog", "line[$idx] synth", mapOf(
                             "role" to role.label, "engine" to engine.code,
-                            "voice" to voice, "text" to line.text.take(16)))
+                            "voice" to voice, "text" to MttsLog.full(line.text)))
                         val engineVoices = engine.listVoices()
                         val (spd, _, pit) = effectiveVoiceParams(engine, voice, engineVoices)
                         val playRate = voiceSampleRate(voice, engine.code, engineVoices)
@@ -1736,6 +1709,8 @@ class MainViewModel : ViewModel() {
                         val cleanText = TextPreprocessor.stripAllMarkers(line.text)
                         val effVol = (userVol * volMark).coerceIn(0f, 2f)
                         val effPit = (pit + pitMark).coerceIn(-1f, 1f)
+                        // ★ zv-fix98n：BGM/音效跟随 TTS 音量
+                        com.mtts.app.util.SoundEffectManager.ttsVolume = effVol
 
                         val t0 = System.currentTimeMillis()
                         var pcm = try {

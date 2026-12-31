@@ -13,6 +13,36 @@ import java.nio.ByteOrder
 object PcmResampler {
 
     /**
+     * ShortArray 版重采样核心（★ zv-fix89 新增）：BGM 转码直接吃 ShortArray，
+     * 省去 ByteArray 双向整段拷贝，长音频一次性解码的内存峰值大约减半。
+     * @param src 源样本（16bit 单声道）
+     * @param srcRate 原始采样率（Hz）
+     * @param dstRate 目标采样率（Hz）
+     * @return 重采样后的样本
+     */
+    fun resample16BitMonoShorts(src: ShortArray, srcRate: Int, dstRate: Int): ShortArray {
+        if (src.isEmpty()) return src
+        if (srcRate <= 0 || dstRate <= 0) return src
+        if (srcRate == dstRate) return src
+
+        // 输出样本数 = 源样本数 * dst/src，向上取整保证覆盖全时长
+        val outCount = (src.size.toLong() * dstRate / srcRate).toInt() + 1
+        val out = ShortArray(outCount)
+
+        val step = srcRate.toDouble() / dstRate.toDouble()   // 每个输出样本对应源位置增量
+        var pos = 0.0
+        for (i in 0 until outCount) {
+            val idx = pos.toInt()
+            val frac = pos - idx
+            val s0 = src[idx.coerceAtMost(src.size - 1)]
+            val s1 = if (idx + 1 < src.size) src[idx + 1] else s0
+            out[i] = (s0 + ((s1 - s0) * frac).toInt()).toShort()
+            pos += step
+        }
+        return out
+    }
+
+    /**
      * 把 16bit 单声道 LE PCM 从 srcRate 重采样到 dstRate。
      * @param pcm 原始 PCM 字节
      * @param srcRate 原始采样率（Hz）
@@ -32,21 +62,7 @@ object PcmResampler {
         val buf = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)
         buf.asShortBuffer().get(src)
 
-        // 输出样本数 = 源样本数 * dst/src，向上取整保证覆盖全时长
-        val outCount = (src.size.toLong() * dstRate / srcRate).toInt() + 1
-        val out = ShortArray(outCount)
-
-        val step = srcRate.toDouble() / dstRate.toDouble()   // 每个输出样本对应源位置增量
-        var pos = 0.0
-        for (i in 0 until outCount) {
-            val idx = pos.toInt()
-            val frac = pos - idx
-            val s0 = src[idx.coerceAtMost(src.size - 1)]
-            val s1 = if (idx + 1 < src.size) src[idx + 1] else s0
-            out[i] = (s0 + ((s1 - s0) * frac).toInt()).toShort()
-            pos += step
-        }
-
+        val out = resample16BitMonoShorts(src, srcRate, dstRate)
         val outBuf = ByteBuffer.allocate(out.size * 2).order(ByteOrder.LITTLE_ENDIAN)
         outBuf.asShortBuffer().put(out)
         return outBuf.array()

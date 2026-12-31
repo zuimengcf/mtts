@@ -107,7 +107,7 @@ class OfflineMicrosoftEngine : TtsEngine {
         text: String, voice: String,
         speed: Float, volume: Float, pitch: Float
     ): ByteArray {
-        MttsLog.d("MsEmbed", "synthesize", mapOf("text" to text.take(20), "voice" to voice))
+        MttsLog.d("MsEmbed", "synthesize", mapOf("text" to MttsLog.full(text), "voice" to voice))
         val voiceParam = resolveVoiceParam(voice)
 
         // 1) 长文本分片（对齐 MultiTTS X4/e）：中文 60 字/段、其他 100 字/段，
@@ -115,7 +115,23 @@ class OfflineMicrosoftEngine : TtsEngine {
         val segments = splitSegments(text)
         val out = java.io.ByteArrayOutputStream()
         for (seg in segments) {
-            val pcm = synthesizeOne(seg, voice, voiceParam, speed, volume, pitch)
+            // ★ 纯标点/无可发音字符段（"……"、"，"等）：嵌入式引擎必返 0 字节，
+            //   直接回 300ms 静音占位（朗读节拍不断流），不再抛异常刷失败日志。
+            if (!hasPronounceable(seg)) {
+                out.write(ByteArray(24000 * 2 * 300 / 1000))
+                continue
+            }
+            var pcm = synthesizeOne(seg, voice, voiceParam, speed, volume, pitch)
+            // ★ 可发音文本却拿到 0 字节：重建合成器重试一次（缓存实例偶发损坏）
+            if (pcm.isEmpty()) {
+                MttsLog.w("MsEmbed", "first attempt empty, rebuilding synth and retrying")
+                synchronized(synthLock) {
+                    try { synthCache?.close() } catch (_: Throwable) {}
+                    synthCache = null
+                    synthCacheVoice = ""
+                }
+                pcm = synthesizeOne(seg, voice, voiceParam, speed, volume, pitch)
+            }
             if (pcm.isNotEmpty()) out.write(pcm)
         }
         if (out.size() == 0) throw RuntimeException("微软嵌入式合成未产出音频")
@@ -233,11 +249,16 @@ class OfflineMicrosoftEngine : TtsEngine {
             try { resultToClose?.close() } catch (_: Throwable) {}
             // 合成失败时若用的是缓存合成器，丢弃缓存下次重建（可能缓存已损坏）
             if (synth == synthCache) {
-                try { synthCache?.close() } catch (_: Throwable) {}
+try { synthCache?.close() } catch (_: Throwable) {}
                 synthCache = null
                 synthCacheVoice = ""
             }
-            throw RuntimeException("微软嵌入式合成失败: ${e.message}")
+            // ★ InterruptedException 等异常 message 为 null → 日志只见「失败: null」无法定位
+            val reason = when (e) {
+                is InterruptedException -> "合成被中断（外部停止/翻页）"
+                else -> e.message ?: e.javaClass.simpleName
+            }
+            throw RuntimeException("微软嵌入式合成失败: $reason")
         }
     }
 
@@ -257,6 +278,13 @@ class OfflineMicrosoftEngine : TtsEngine {
 
     private fun containsCjk(s: String): Boolean =
         s.any { it in '\u4e00'..'\u9fff' }
+
+    /** 是否含有可发音字符（字母/数字/CJK/假名等）——纯标点/空白/符号返回 false */
+    private fun hasPronounceable(s: String): Boolean =
+        s.any { ch ->
+            ch.isLetterOrDigit() || ch in '\u4e00'..'\u9fff' ||
+                ch in '\u3040'..'\u30ff' || ch in '\uac00'..'\ud7af'
+        }
 
     /** 解析音色并校验模型目录，返回 voice param */
     private fun resolveVoiceParam(voice: String): String {
@@ -290,7 +318,10 @@ class OfflineMicrosoftEngine : TtsEngine {
         // ★ 对齐 MultiTTS h3/a SSML：rate/volume 基准都是 ×100%（UI 50=1.0x）
         //   speed=1.0 → rate=100%；volume=1.0 → volume=100%；pitch=0 → pitch=0%
         //   内部浮点参数（1.0=基准）直接 ×100 转百分比
-        val ratePct = (speed * 100).toInt().coerceIn(0, 400)
+        // ★ zv-fix98l：跨引擎语速校准 —— 微软实测原速比百度快 1.39 倍（2.98s vs 4.14s），
+        //   speed 先反查到「能产出百度基准时长」的微软参数，再转 SSML 百分比。
+        val calSpeed = com.mtts.app.util.SpeedCalibration.calibrate("microsoft", speed)
+        val ratePct = (calSpeed * 100).toInt().coerceIn(0, 400)
         // ★ 音量死区修复（HTTP 实测）：微软嵌入式 SDK 的 SSML volume 在 50% 即饱和，
         //   实测 volume=0.5/1.0/2.0 输出字节级完全相同（>50% 全部当最大音量）。
         //   故 SSML 只传 ≤50%（避免削波/饱和），>50% 的放大交给返回后的 PCM 增益补偿。
